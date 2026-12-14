@@ -2,6 +2,8 @@
 
 **Google Docs–style margin comments for AI chat, powered by a branching radix tree.**
 
+**[Try the Live Interactive Demo on Hugging Face Spaces](https://huggingface.co/spaces/shopkeeper/margin-chat)** *(no signup or GPU required)*
+
 When an AI writes a long answer and you have a question about paragraph 2, normal chat apps force you to scroll all the way down to the bottom chat box—and then scroll back up multiple times to double-check what you were asking about.
 
 With `margin-chat`, you **highlight any sentence and write your comment right at the source of the question**. Your side conversation opens right next to the exact passage, keeping both the original text and your follow-up in view at the same time.
