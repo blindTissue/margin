@@ -68,6 +68,16 @@ describe('margin-chat Mock Mode End-to-End UI Flow', () => {
       expect(screen.getByText(/Branch 2 \/ 2/i)).toBeInTheDocument();
       expect(screen.getByText(/Merged Side-Note Takeaway/i)).toBeInTheDocument();
     });
+
+    // Verify separate reasoning & answer tok/s badges are rendered
+    expect(screen.getAllByText(/Think \d+\.\d+ tok\/s/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Answer \d+\.\d+ tok\/s/i).length).toBeGreaterThanOrEqual(1);
+
+    // Quick-switch back to Branch 1 using the previous branch stepper arrow
+    fireEvent.click(screen.getByRole('button', { name: /Previous branch/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Branch 1 \/ 2/i)).toBeInTheDocument();
+    });
   });
 
   it('positions margin draft and side-branch cards directly beside their highlighted span vertical offset', () => {
@@ -315,5 +325,137 @@ describe('margin-chat Mock Mode End-to-End UI Flow', () => {
     expect(within(marginRail).getByText(/Append-Only Merge/)).toBeInTheDocument();
 
     vi.restoreAllMocks();
+  });
+
+  it('allows collapsing an open side-branch card without resolving it', () => {
+    const demoTree = createDemoConversationTree();
+    const branch = Object.values(demoTree.sideBranches)[0];
+    const onToggleResolve = vi.fn();
+
+    render(
+      <MarginRail
+        tree={demoTree}
+        visibleBranches={[branch]}
+        anchorTops={{ [branch.id]: 120 }}
+        draftComments={[]}
+        focusedBranchId={null}
+        hoveredBranchId={null}
+        mainReasoningEffort="high"
+        isBranchStreaming={() => false}
+        onSubmitDraft={vi.fn()}
+        onCancelDraft={vi.fn()}
+        onFocusBranch={vi.fn()}
+        onHoverBranch={vi.fn()}
+        onSendFollowUp={vi.fn()}
+        onStopStream={vi.fn()}
+        onToggleResolve={onToggleResolve}
+        onPrepareMerge={vi.fn()}
+        onCommitMerge={vi.fn()}
+        onPromote={vi.fn()}
+      />,
+    );
+
+    const rail = screen.getByLabelText('Margin comments');
+    expect(within(rail).getByText(/What happens in browsers/i)).toBeInTheDocument();
+
+    // Collapse the open side card via the collapse button (NOT Resolve)
+    fireEvent.click(within(rail).getByRole('button', { name: /Collapse card/i }));
+    expect(onToggleResolve).not.toHaveBeenCalled();
+    expect(within(rail).queryByText(/What happens in browsers/i)).not.toBeInTheDocument();
+    expect(within(rail).getByText(/^Open$/i)).toBeInTheDocument();
+
+    // Clicking the collapsed card expands it again
+    fireEvent.click(within(rail).getByText(/^Open$/i));
+    expect(within(rail).getByText(/What happens in browsers/i)).toBeInTheDocument();
+  });
+
+  it('queues a draft comment written while the parent reply is streaming and auto-submits once finalized', async () => {
+    const demoTree = createDemoConversationTree();
+    const branch = Object.values(demoTree.sideBranches)[0];
+    const anchorNode = demoTree.nodes[branch.anchorNodeId];
+    const streamingTree = {
+      ...demoTree,
+      nodes: {
+        ...demoTree.nodes,
+        [anchorNode.id]: { ...anchorNode, status: 'streaming' as const },
+      },
+    };
+    const onSubmitDraft = vi.fn().mockResolvedValue(undefined);
+    const draft = {
+      id: 'draft_stream',
+      anchorNodeId: anchorNode.id,
+      anchor: {
+        quote: 'Immutable Finalized Nodes',
+        prefix: '1. ',
+        suffix: ' (R_k)',
+        textStart: 120,
+        textEnd: 145,
+      },
+      initialTop: 220,
+      createdAt: 1,
+    };
+
+    const { rerender } = render(
+      <MarginRail
+        tree={streamingTree}
+        visibleBranches={[]}
+        anchorTops={{ draft_stream: 220 }}
+        draftComments={[draft]}
+        focusedBranchId="draft_stream"
+        hoveredBranchId={null}
+        mainReasoningEffort="high"
+        isBranchStreaming={() => false}
+        onSubmitDraft={onSubmitDraft}
+        onCancelDraft={vi.fn()}
+        onFocusBranch={vi.fn()}
+        onHoverBranch={vi.fn()}
+        onSendFollowUp={vi.fn()}
+        onStopStream={vi.fn()}
+        onToggleResolve={vi.fn()}
+        onPrepareMerge={vi.fn()}
+        onCommitMerge={vi.fn()}
+        onPromote={vi.fn()}
+      />,
+    );
+
+    const rail = screen.getByLabelText('Margin comments');
+    expect(within(rail).getByText(/Reply still streaming/i)).toBeInTheDocument();
+    const textarea = within(rail).getByPlaceholderText(/Ask a side question/i);
+    fireEvent.change(textarea, { target: { value: 'Follow-up written mid-stream' } });
+
+    // Submit while streaming -> queues instead of calling onSubmitDraft prematurely
+    fireEvent.click(within(rail).getByRole('button', { name: /^Queue$/i }));
+    expect(onSubmitDraft).not.toHaveBeenCalled();
+    expect(within(rail).getByText(/^Queued$/i)).toBeInTheDocument();
+
+    // Once the parent assistant node finishes streaming, the queued draft dispatches automatically
+    rerender(
+      <MarginRail
+        tree={demoTree}
+        visibleBranches={[]}
+        anchorTops={{ draft_stream: 220 }}
+        draftComments={[draft]}
+        focusedBranchId="draft_stream"
+        hoveredBranchId={null}
+        mainReasoningEffort="high"
+        isBranchStreaming={() => false}
+        onSubmitDraft={onSubmitDraft}
+        onCancelDraft={vi.fn()}
+        onFocusBranch={vi.fn()}
+        onHoverBranch={vi.fn()}
+        onSendFollowUp={vi.fn()}
+        onStopStream={vi.fn()}
+        onToggleResolve={vi.fn()}
+        onPrepareMerge={vi.fn()}
+        onCommitMerge={vi.fn()}
+        onPromote={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(onSubmitDraft).toHaveBeenCalledTimes(1);
+    });
+    expect(onSubmitDraft.mock.calls[0][0]).toBe('draft_stream');
+    expect(onSubmitDraft.mock.calls[0][3]).toBe('Follow-up written mid-stream');
   });
 });

@@ -36,6 +36,9 @@ interface RawSseChunk {
     prompt_tokens_details?: {
       cached_tokens?: number;
     };
+    completion_tokens_details?: {
+      reasoning_tokens?: number;
+    };
     cached_tokens?: number;
   };
 }
@@ -63,12 +66,17 @@ export async function streamChatCompletion(
 ): Promise<StreamCompletionResult> {
   const startTime = performance.now();
   let ttftMs: number | null = null;
+  let firstReasoningTime: number | null = null;
+  let lastReasoningTime: number | null = null;
+  let firstContentTime: number | null = null;
+  let lastContentTime: number | null = null;
   let content = '';
   let reasoningContent = '';
   let resolvedModel = params.model;
   let promptTokens: number | null = null;
   let cachedTokens: number | null = null;
   let completionTokens: number | null = null;
+  let reportedReasoningTokens: number | null = null;
   let aborted = false;
 
   const headers: Record<string, string> = {
@@ -149,13 +157,18 @@ export async function streamChatCompletion(
       if (delta) {
         const reasoningDelta = delta.reasoning_content ?? delta.reasoning ?? '';
         const contentDelta = delta.content ?? '';
+        const now = performance.now();
         if ((reasoningDelta || contentDelta) && ttftMs === null) {
-          ttftMs = Math.round(performance.now() - startTime);
+          ttftMs = Math.round(now - startTime);
         }
         if (reasoningDelta) {
+          if (firstReasoningTime === null) firstReasoningTime = now;
+          lastReasoningTime = now;
           reasoningContent += reasoningDelta;
         }
         if (contentDelta) {
+          if (firstContentTime === null) firstContentTime = now;
+          lastContentTime = now;
           content += contentDelta;
         }
         if (reasoningDelta || contentDelta) {
@@ -178,6 +191,10 @@ export async function streamChatCompletion(
           cachedTokens = detailsCached;
         } else if (typeof parsed.usage.cached_tokens === 'number') {
           cachedTokens = parsed.usage.cached_tokens;
+        }
+        const detailsReasoning = parsed.usage.completion_tokens_details?.reasoning_tokens;
+        if (typeof detailsReasoning === 'number') {
+          reportedReasoningTokens = detailsReasoning;
         }
       }
     }
@@ -215,6 +232,7 @@ export async function streamChatCompletion(
     }
   }
 
+  const endTime = performance.now();
   return {
     content,
     reasoningContent,
@@ -222,13 +240,35 @@ export async function streamChatCompletion(
     telemetry: buildTelemetry({
       model: resolvedModel,
       ttftMs,
-      totalMs: Math.round(performance.now() - startTime),
+      totalMs: Math.round(endTime - startTime),
       promptTokens,
       cachedTokens,
       completionTokens,
+      reportedReasoningTokens,
+      reasoningChars: reasoningContent.length,
+      answerChars: content.length,
+      reasoningMs: computePhaseDurationMs(firstReasoningTime, lastReasoningTime, firstContentTime),
+      answerMs: computePhaseDurationMs(firstContentTime, lastContentTime, endTime),
       reasoningEffort: params.reasoningEffort,
     }),
   };
+}
+
+function round1(val: number): number {
+  return Math.round(val * 10) / 10;
+}
+
+function computePhaseDurationMs(
+  firstTime: number | null,
+  lastTime: number | null,
+  fallbackEnd: number | null,
+): number | null {
+  if (firstTime === null) return null;
+  let end = lastTime ?? firstTime;
+  if (end <= firstTime && fallbackEnd !== null && fallbackEnd > firstTime) {
+    end = fallbackEnd;
+  }
+  return Math.max(1, end - firstTime);
 }
 
 function buildTelemetry(input: {
@@ -238,11 +278,73 @@ function buildTelemetry(input: {
   promptTokens: number | null;
   cachedTokens: number | null;
   completionTokens: number | null;
+  reportedReasoningTokens?: number | null;
+  reasoningChars?: number;
+  answerChars?: number;
+  reasoningMs?: number | null;
+  answerMs?: number | null;
   reasoningEffort: ReasoningEffort;
 }): TurnTelemetry {
   const cacheHitRate =
     input.promptTokens != null && input.promptTokens > 0 && input.cachedTokens != null
       ? Math.max(0, Math.min(1, input.cachedTokens / input.promptTokens))
+      : null;
+
+  const reasoningChars = input.reasoningChars ?? 0;
+  const answerChars = input.answerChars ?? 0;
+  const totalChars = reasoningChars + answerChars;
+
+  let reasoningTokens: number | null = null;
+  let answerTokens: number | null = null;
+
+  if (input.reportedReasoningTokens != null) {
+    reasoningTokens = input.reportedReasoningTokens;
+    if (input.completionTokens != null) {
+      answerTokens = Math.max(0, input.completionTokens - reasoningTokens);
+    } else if (answerChars > 0) {
+      answerTokens = Math.max(1, Math.ceil(answerChars / 4));
+    } else {
+      answerTokens = 0;
+    }
+  } else if (input.completionTokens != null && totalChars > 0) {
+    if (reasoningChars > 0 && answerChars > 0) {
+      reasoningTokens = Math.max(
+        1,
+        Math.round((input.completionTokens * reasoningChars) / totalChars),
+      );
+      answerTokens = Math.max(0, input.completionTokens - reasoningTokens);
+    } else if (reasoningChars > 0) {
+      reasoningTokens = input.completionTokens;
+      answerTokens = 0;
+    } else {
+      reasoningTokens = 0;
+      answerTokens = input.completionTokens;
+    }
+  } else if (totalChars > 0) {
+    reasoningTokens = reasoningChars > 0 ? Math.max(1, Math.ceil(reasoningChars / 4)) : 0;
+    answerTokens = answerChars > 0 ? Math.max(1, Math.ceil(answerChars / 4)) : 0;
+  }
+
+  const effectiveCompletionTokens =
+    input.completionTokens ??
+    (reasoningTokens != null || answerTokens != null
+      ? (reasoningTokens ?? 0) + (answerTokens ?? 0)
+      : null);
+
+  const decodeMs = Math.max(1, input.totalMs - (input.ttftMs ?? 0));
+  const tokPerSec =
+    effectiveCompletionTokens != null && effectiveCompletionTokens > 0
+      ? round1(effectiveCompletionTokens / (decodeMs / 1000))
+      : null;
+
+  const reasoningTokPerSec =
+    reasoningTokens != null && reasoningTokens > 0 && input.reasoningMs != null && input.reasoningMs > 0
+      ? round1(reasoningTokens / (input.reasoningMs / 1000))
+      : null;
+
+  const answerTokPerSec =
+    answerTokens != null && answerTokens > 0 && input.answerMs != null && input.answerMs > 0
+      ? round1(answerTokens / (input.answerMs / 1000))
       : null;
 
   return {
@@ -252,6 +354,11 @@ function buildTelemetry(input: {
     promptTokens: input.promptTokens,
     cachedTokens: input.cachedTokens,
     completionTokens: input.completionTokens,
+    reasoningTokens,
+    answerTokens,
+    tokPerSec,
+    reasoningTokPerSec,
+    answerTokPerSec,
     cacheHitRate,
     reasoningEffort: input.reasoningEffort,
   };

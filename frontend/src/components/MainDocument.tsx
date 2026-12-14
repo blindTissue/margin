@@ -1,6 +1,9 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   GitBranch,
   GitMerge,
   ImagePlus,
@@ -81,7 +84,28 @@ function ForkBranchSwitcher({
   onSwitch: (forkNodeId: NodeId, targetChildId: NodeId) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const { children, activeChildId } = getForkContinuationChildren(tree, forkNodeId);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
 
   if (children.length <= 1) return null;
 
@@ -90,53 +114,110 @@ function ForkBranchSwitcher({
     children.findIndex((c) => c.id === activeChildId),
   );
 
-  const labelForChild = (child: TreeNode, index: number): string => {
+  const kindMetaForChild = (child: TreeNode): { tag: string; preview: string } => {
+    const imgPrefix = child.images && child.images.length > 0 ? `[${child.images.length} img] ` : '';
     if (child.kind === 'side_opening') {
       const q = extractSideOpeningQuestion(child.content);
-      return `Branch ${index + 1} (Promoted): ${q.slice(0, 38)}`;
+      return {
+        tag: 'Promoted',
+        preview: `${imgPrefix}${q || child.anchor?.quote || 'Side branch'}`.slice(0, 52),
+      };
     }
     if (child.kind === 'merge') {
-      return `Branch ${index + 1} (Merge): ${child.mergeMeta?.quote.slice(0, 32) ?? 'Takeaway'}`;
+      return {
+        tag: 'Merge',
+        preview: child.mergeMeta?.quote
+          ? `On “${child.mergeMeta.quote.slice(0, 36)}”`
+          : 'Merged takeaway',
+      };
     }
-    return `Branch ${index + 1} (Main): ${child.content.slice(0, 38)}`;
+    return {
+      tag: 'Main',
+      preview: `${imgPrefix}${child.content.replace(/\s+/g, ' ').trim() || 'Continuation'}`.slice(0, 52),
+    };
   };
 
-  return (
-    <div className="branch-switcher">
-      <button
-        type="button"
-        className="branch-switcher-pill"
-        onClick={() => setMenuOpen((prev) => !prev)}
-        title="Switch between continuation branches forked at this reply (O(1) pointer swap)"
-      >
-        <GitBranch size={12} />
-        <span>
-          Branch {activeIdx + 1} / {children.length}
-        </span>
-        <ChevronDown size={12} />
-      </button>
+  const stepBranch = (delta: number) => {
+    const nextIdx = (activeIdx + delta + children.length) % children.length;
+    onSwitch(forkNodeId, children[nextIdx].id);
+    setMenuOpen(false);
+  };
 
-      {menuOpen && (
-        <div className="branch-switcher-menu" role="menu">
-          {children.map((child, idx) => {
-            const isCurrent = child.id === activeChildId;
-            return (
-              <button
-                key={child.id}
-                type="button"
-                role="menuitem"
-                className={`branch-switcher-option ${isCurrent ? 'branch-switcher-option--active' : ''}`}
-                onClick={() => {
-                  onSwitch(forkNodeId, child.id);
-                  setMenuOpen(false);
-                }}
-              >
-                <span>{labelForChild(child, idx)}</span>
-              </button>
-            );
-          })}
+  const activeMeta = kindMetaForChild(children[activeIdx]);
+
+  return (
+    <div className="branch-fork-bar" ref={wrapRef}>
+      <div className="branch-fork-label">
+        <GitBranch size={13} />
+        <span>Forked continuation</span>
+        <span className="branch-fork-active-preview" title={activeMeta.preview}>
+          · {activeMeta.tag}: {activeMeta.preview}
+        </span>
+      </div>
+
+      <div className="branch-switcher">
+        <div className="branch-switcher-stepper">
+          <button
+            type="button"
+            className="branch-stepper-btn"
+            onClick={() => stepBranch(-1)}
+            title="Previous branch"
+            aria-label="Previous branch"
+          >
+            <ChevronLeft size={13} />
+          </button>
+          <button
+            type="button"
+            className="branch-switcher-pill"
+            onClick={() => setMenuOpen((prev) => !prev)}
+            aria-expanded={menuOpen}
+            title="Switch between continuation branches forked at this reply (O(1) pointer swap)"
+          >
+            <span>
+              Branch {activeIdx + 1} / {children.length}
+            </span>
+            <ChevronDown size={12} />
+          </button>
+          <button
+            type="button"
+            className="branch-stepper-btn"
+            onClick={() => stepBranch(1)}
+            title="Next branch"
+            aria-label="Next branch"
+          >
+            <ChevronRight size={13} />
+          </button>
         </div>
-      )}
+
+        {menuOpen && (
+          <div className="branch-switcher-menu" role="menu">
+            {children.map((child, idx) => {
+              const isCurrent = child.id === activeChildId;
+              const meta = kindMetaForChild(child);
+              return (
+                <button
+                  key={child.id}
+                  type="button"
+                  role="menuitem"
+                  className={`branch-switcher-option ${isCurrent ? 'branch-switcher-option--active' : ''}`}
+                  onClick={() => {
+                    onSwitch(forkNodeId, child.id);
+                    setMenuOpen(false);
+                  }}
+                >
+                  <span className="branch-switcher-option-top">
+                    <span className="branch-switcher-option-title">
+                      Branch {idx + 1} ({meta.tag})
+                    </span>
+                    {isCurrent && <Check size={12} />}
+                  </span>
+                  <span className="branch-switcher-option-preview">{meta.preview}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -351,8 +432,8 @@ export function MainDocument({
               );
             }
 
-            // Assistant reply R_k on active main path
-            const canHighlight = node.status === 'final' || node.status === 'stopped';
+            // Assistant reply R_k on active main path — allow highlighting as soon as content streams
+            const canHighlight = node.content.length > 0 && node.status !== 'error';
             const branchesForNode = visibleBranchesByNode[node.id] ?? [];
             const draftsForNode = draftComments.filter((d) => d.anchorNodeId === node.id);
             const anchors: AnchorHighlightItem[] = branchesForNode
@@ -405,11 +486,6 @@ export function MainDocument({
                         {branchesForNode.length === 1 ? 'note' : 'notes'}
                       </span>
                     )}
-                    <ForkBranchSwitcher
-                      tree={tree}
-                      forkNodeId={node.id}
-                      onSwitch={onSwitchForkBranch}
-                    />
                   </div>
                 </div>
 
@@ -436,6 +512,12 @@ export function MainDocument({
                 ) : null}
 
                 <TelemetryStrip telemetry={node.telemetry} status={node.status} />
+
+                <ForkBranchSwitcher
+                  tree={tree}
+                  forkNodeId={node.id}
+                  onSwitch={onSwitchForkBranch}
+                />
               </article>
             );
           })

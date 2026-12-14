@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ImagePlus, MessageSquareQuote, Send, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Clock, ImagePlus, MessageSquareQuote, Send, X } from 'lucide-react';
 import {
   MAX_IMAGES_PER_MESSAGE,
   extractImageFilesFromDataTransfer,
@@ -95,6 +95,7 @@ export function computeRailLayout(
 
 interface DraftCommentCardProps {
   draft: DraftCommentState;
+  anchorStatus: 'streaming' | 'final' | 'stopped' | 'error';
   focused: boolean;
   hovered: boolean;
   mainReasoningEffort: ReasoningEffort;
@@ -112,8 +113,15 @@ interface DraftCommentCardProps {
   onPreviewImage?: (img: ImageAttachment) => void;
 }
 
+interface QueuedDraftSubmission {
+  question: string;
+  effort: ReasoningEffort;
+  images?: ImageAttachment[];
+}
+
 function DraftCommentCard({
   draft,
+  anchorStatus,
   focused,
   hovered,
   mainReasoningEffort,
@@ -128,9 +136,15 @@ function DraftCommentCard({
   const [effort, setEffort] = useState<ReasoningEffort>(mainReasoningEffort);
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [attachError, setAttachError] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const [queued, setQueued] = useState<QueuedDraftSubmission | null>(null);
+  const dispatchedRef = useRef(false);
   const formRef = useRef<HTMLFormElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isAnchorStreaming = anchorStatus === 'streaming';
+  const canDispatchNow = anchorStatus === 'final' || anchorStatus === 'stopped';
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -140,11 +154,25 @@ function DraftCommentCard({
   }, []);
 
   useEffect(() => {
-    if (!focused) return;
+    if (!focused || collapsed || queued) return;
     if (formRef.current && !formRef.current.contains(document.activeElement)) {
       inputRef.current?.focus({ preventScroll: true });
     }
-  }, [focused]);
+  }, [focused, collapsed, queued]);
+
+  // Auto-dispatch queued side question as soon as the parent assistant turn finishes streaming
+  useEffect(() => {
+    if (!queued || !canDispatchNow || dispatchedRef.current) return;
+    dispatchedRef.current = true;
+    void onSubmit(
+      draft.id,
+      draft.anchorNodeId,
+      draft.anchor,
+      queued.question,
+      queued.effort,
+      queued.images,
+    );
+  }, [queued, canDispatchNow, draft.id, draft.anchorNodeId, draft.anchor, onSubmit]);
 
   const appendFiles = async (files: File[]) => {
     if (files.length === 0) return;
@@ -168,10 +196,41 @@ function DraftCommentCard({
     const q = question.trim();
     if (!q && images.length === 0) return;
     const imgs = images.length > 0 ? images : undefined;
+    if (isAnchorStreaming) {
+      setQueued({ question: q, effort, images: imgs });
+      return;
+    }
+    if (!canDispatchNow) return;
     setQuestion('');
     setImages([]);
     await onSubmit(draft.id, draft.anchorNodeId, draft.anchor, q, effort, imgs);
   };
+
+  if (collapsed) {
+    return (
+      <div
+        className={`margin-card margin-card--collapsed margin-card--draft ${focused ? 'margin-card--draft-focused' : ''} ${hovered ? 'margin-card--hovered' : ''}`}
+        data-draft-id={draft.id}
+        onClick={() => {
+          setCollapsed(false);
+          onFocus(draft.id);
+        }}
+        onMouseEnter={() => onHover(draft.id)}
+        onMouseLeave={() => onHover(null)}
+        title="Click to expand draft comment"
+      >
+        <div className="margin-card-collapsed-row">
+          <span className={`branch-badge ${queued ? 'branch-badge--queued' : 'branch-badge--draft'}`}>
+            {queued ? 'Queued' : 'Draft'}
+          </span>
+          <span className="margin-quote-inline" title={draft.anchor.quote}>
+            “{draft.anchor.quote}”
+          </span>
+          <ChevronDown size={14} />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <form
@@ -201,7 +260,21 @@ function DraftCommentCard({
           “{draft.anchor.quote}”
         </div>
         <div className="margin-card-header-right">
-          <span className="branch-badge branch-badge--draft">Draft</span>
+          <span className={`branch-badge ${queued ? 'branch-badge--queued' : 'branch-badge--draft'}`}>
+            {queued ? 'Queued' : 'Draft'}
+          </span>
+          <button
+            type="button"
+            className="icon-btn icon-btn--sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              setCollapsed(true);
+            }}
+            title="Collapse draft comment"
+            aria-label="Collapse draft comment"
+          >
+            <ChevronUp size={13} />
+          </button>
           <button
             type="button"
             className="icon-btn icon-btn--sm"
@@ -216,128 +289,193 @@ function DraftCommentCard({
         </div>
       </div>
 
-      <textarea
-        ref={inputRef}
-        className="draft-textarea"
-        rows={3}
-        value={question}
-        onChange={(e) => setQuestion(e.target.value)}
-        onFocus={() => onFocus(draft.id)}
-        onPaste={(e) => {
-          const files = extractImageFilesFromDataTransfer(e.clipboardData);
-          if (files.length > 0) {
-            e.preventDefault();
-            void appendFiles(files);
-          }
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
-            e.preventDefault();
-            void handleSubmit(e);
-          } else if (e.key === 'Escape') {
-            onCancel(draft.id);
-          }
-        }}
-        placeholder="Ask a side question (paste, drop, or attach images)…"
-      />
+      {queued ? (
+        <div className="draft-queued-box">
+          <div className="draft-queued-status">
+            <Clock size={12} />
+            <span>Queued — sends automatically once the reply finishes streaming</span>
+          </div>
+          {queued.question && <div className="draft-queued-preview">{queued.question}</div>}
+          {queued.images && queued.images.length > 0 && (
+            <div className="composer-attachments composer-attachments--compact">
+              {queued.images.map((img) => (
+                <div key={img.id} className="attachment-thumb">
+                  <button
+                    type="button"
+                    className="attachment-thumb-preview"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onPreviewImage?.(img);
+                    }}
+                    title={`Preview ${img.name}`}
+                  >
+                    <img src={img.dataUrl} alt={img.name} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="draft-actions">
+            <button
+              type="button"
+              className="pill-btn pill-btn--xs"
+              onClick={(e) => {
+                e.stopPropagation();
+                setQueued(null);
+              }}
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              className="pill-btn pill-btn--xs"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCancel(draft.id);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {isAnchorStreaming && (
+            <div className="draft-streaming-note">
+              <span className="pulse-dot" />
+              <span>Reply still streaming — draft now or queue to send when finished.</span>
+            </div>
+          )}
 
-      {images.length > 0 && (
-        <div className="composer-attachments composer-attachments--compact">
-          {images.map((img) => (
-            <div key={img.id} className="attachment-thumb">
+          <textarea
+            ref={inputRef}
+            className="draft-textarea"
+            rows={3}
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            onFocus={() => onFocus(draft.id)}
+            onPaste={(e) => {
+              const files = extractImageFilesFromDataTransfer(e.clipboardData);
+              if (files.length > 0) {
+                e.preventDefault();
+                void appendFiles(files);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
+                e.preventDefault();
+                void handleSubmit(e);
+              } else if (e.key === 'Escape') {
+                onCancel(draft.id);
+              }
+            }}
+            placeholder="Ask a side question (paste, drop, or attach images)…"
+          />
+
+          {images.length > 0 && (
+            <div className="composer-attachments composer-attachments--compact">
+              {images.map((img) => (
+                <div key={img.id} className="attachment-thumb">
+                  <button
+                    type="button"
+                    className="attachment-thumb-preview"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onPreviewImage?.(img);
+                    }}
+                    title={`Preview ${img.name}`}
+                  >
+                    <img src={img.dataUrl} alt={img.name} />
+                  </button>
+                  <button
+                    type="button"
+                    className="attachment-remove"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setImages((prev) => prev.filter((item) => item.id !== img.id));
+                    }}
+                    aria-label={`Remove ${img.name}`}
+                  >
+                    <X size={10} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {attachError && <div className="card-error">{attachError}</div>}
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="sr-only-input"
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? []);
+              e.target.value = '';
+              void appendFiles(files);
+            }}
+          />
+
+          <div className="side-composer-bar">
+            <div className="side-composer-controls">
               <button
                 type="button"
-                className="attachment-thumb-preview"
+                className="pill-btn pill-btn--xs"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onPreviewImage?.(img);
+                  fileInputRef.current?.click();
                 }}
-                title={`Preview ${img.name}`}
+                disabled={images.length >= MAX_IMAGES_PER_MESSAGE}
+                title="Attach image (or paste / drag-and-drop)"
+                aria-label="Attach image to draft comment"
               >
-                <img src={img.dataUrl} alt={img.name} />
+                <ImagePlus size={13} />
+                <span>Image{images.length > 0 ? ` (${images.length})` : ''}</span>
+              </button>
+              <label className="effort-select-wrap" onClick={(e) => e.stopPropagation()}>
+                <span>Reasoning:</span>
+                <select
+                  value={effort}
+                  onChange={(e) => setEffort(e.target.value as ReasoningEffort)}
+                  aria-label="Draft comment reasoning effort"
+                >
+                  <option value="off">off</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                </select>
+              </label>
+            </div>
+            <div className="draft-actions">
+              <button
+                type="button"
+                className="pill-btn pill-btn--xs"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCancel(draft.id);
+                }}
+              >
+                Cancel
               </button>
               <button
-                type="button"
-                className="attachment-remove"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setImages((prev) => prev.filter((item) => item.id !== img.id));
-                }}
-                aria-label={`Remove ${img.name}`}
+                type="submit"
+                className="btn-primary btn-sm"
+                disabled={!question.trim() && images.length === 0}
+                title={
+                  isAnchorStreaming
+                    ? 'Queue this side question to send automatically when the reply finishes'
+                    : 'Send side question'
+                }
               >
-                <X size={10} />
+                {isAnchorStreaming ? <Clock size={11} /> : <Send size={11} />}
+                <span>{isAnchorStreaming ? 'Queue' : 'Comment'}</span>
               </button>
             </div>
-          ))}
-        </div>
+          </div>
+        </>
       )}
-
-      {attachError && <div className="card-error">{attachError}</div>}
-
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        className="sr-only-input"
-        onChange={(e) => {
-          const files = Array.from(e.target.files ?? []);
-          e.target.value = '';
-          void appendFiles(files);
-        }}
-      />
-
-      <div className="side-composer-bar">
-        <div className="side-composer-controls">
-          <button
-            type="button"
-            className="pill-btn pill-btn--xs"
-            onClick={(e) => {
-              e.stopPropagation();
-              fileInputRef.current?.click();
-            }}
-            disabled={images.length >= MAX_IMAGES_PER_MESSAGE}
-            title="Attach image (or paste / drag-and-drop)"
-            aria-label="Attach image to draft comment"
-          >
-            <ImagePlus size={13} />
-            <span>Image{images.length > 0 ? ` (${images.length})` : ''}</span>
-          </button>
-          <label className="effort-select-wrap" onClick={(e) => e.stopPropagation()}>
-            <span>Reasoning:</span>
-            <select
-              value={effort}
-              onChange={(e) => setEffort(e.target.value as ReasoningEffort)}
-              aria-label="Draft comment reasoning effort"
-            >
-              <option value="off">off</option>
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-            </select>
-          </label>
-        </div>
-        <div className="draft-actions">
-          <button
-            type="button"
-            className="pill-btn pill-btn--xs"
-            onClick={(e) => {
-              e.stopPropagation();
-              onCancel(draft.id);
-            }}
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className="btn-primary btn-sm"
-            disabled={!question.trim() && images.length === 0}
-          >
-            <Send size={11} />
-            <span>Comment</span>
-          </button>
-        </div>
-      </div>
     </form>
   );
 }
@@ -542,6 +680,7 @@ export function MarginRail({
           const style = { top: `${topPx}px` };
 
           if (item.kind === 'draft') {
+            const anchorStatus = tree.nodes[item.draft.anchorNodeId]?.status ?? 'final';
             return (
               <div
                 key={item.draft.id}
@@ -554,6 +693,7 @@ export function MarginRail({
               >
                 <DraftCommentCard
                   draft={item.draft}
+                  anchorStatus={anchorStatus}
                   focused={focusedBranchId === item.draft.id}
                   hovered={hoveredBranchId === item.draft.id}
                   mainReasoningEffort={mainReasoningEffort}

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -82,8 +82,22 @@ export function SideBranchCard({
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(mainReasoningEffort);
-  const [expandedCollapsed, setExpandedCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(
+    branch.status === 'resolved' || branch.status === 'merged',
+  );
+  const prevStatusRef = useRef(branch.status);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (prevStatusRef.current !== branch.status) {
+      if (branch.status === 'resolved' || branch.status === 'merged') {
+        setCollapsed(true);
+      } else if (branch.status === 'open') {
+        setCollapsed(false);
+      }
+      prevStatusRef.current = branch.status;
+    }
+  }, [branch.status]);
 
   const [mergeLoading, setMergeLoading] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
@@ -97,8 +111,7 @@ export function SideBranchCard({
     (n) => n.role === 'assistant' && (n.status === 'final' || n.status === 'stopped'),
   );
 
-  const isCompactByDefault = branch.status === 'resolved' || branch.status === 'merged';
-  const showCompact = isCompactByDefault && !expandedCollapsed;
+  const showCompact = collapsed;
 
   const appendFollowUpFiles = async (files: File[]) => {
     if (files.length === 0) return;
@@ -152,25 +165,31 @@ export function SideBranchCard({
     });
     setMergeDraft(null);
     setMergeTakeawayText('');
-    setExpandedCollapsed(false);
+    setCollapsed(true);
   };
 
   if (showCompact) {
+    const statusLabel =
+      branch.status === 'resolved'
+        ? 'Resolved'
+        : branch.status === 'merged'
+          ? 'Merged'
+          : 'Open';
     return (
       <div
-        className={`margin-card margin-card--collapsed margin-card--${branch.status} ${hovered ? 'margin-card--hovered' : ''}`}
+        className={`margin-card margin-card--collapsed margin-card--${branch.status} ${focused ? 'margin-card--focused' : ''} ${hovered ? 'margin-card--hovered' : ''}`}
         onClick={() => {
-          setExpandedCollapsed(true);
+          setCollapsed(false);
           onFocus(branch.id);
         }}
         onMouseEnter={() => onHover(branch.id)}
         onMouseLeave={() => onHover(null)}
         data-branch-id={branch.id}
+        title="Click to expand side thread"
       >
         <div className="margin-card-collapsed-row">
-          <span className={`branch-badge branch-badge--${branch.status}`}>
-            {branch.status === 'resolved' ? 'Resolved' : 'Merged'}
-          </span>
+          <span className={`branch-badge branch-badge--${branch.status}`}>{statusLabel}</span>
+          {isStreaming && <span className="pulse-dot" title="Streaming reply…" />}
           <span className="margin-quote-inline" title={quote}>
             “{quote}”
           </span>
@@ -194,20 +213,18 @@ export function SideBranchCard({
         </div>
         <div className="margin-card-header-right">
           <span className={`branch-badge branch-badge--${branch.status}`}>{branch.status}</span>
-          {isCompactByDefault && (
-            <button
-              type="button"
-              className="icon-btn icon-btn--sm"
-              onClick={(e) => {
-                e.stopPropagation();
-                setExpandedCollapsed(false);
-              }}
-              title="Collapse card"
-              aria-label="Collapse card"
-            >
-              <ChevronUp size={13} />
-            </button>
-          )}
+          <button
+            type="button"
+            className="icon-btn icon-btn--sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              setCollapsed(true);
+            }}
+            title="Collapse card without resolving"
+            aria-label="Collapse card"
+          >
+            <ChevronUp size={13} />
+          </button>
         </div>
       </div>
 
@@ -444,7 +461,9 @@ export function SideBranchCard({
           className="action-link"
           onClick={() => {
             if (branch.status !== 'resolved') {
-              setExpandedCollapsed(false);
+              setCollapsed(true);
+            } else {
+              setCollapsed(false);
             }
             onToggleResolve(branch.id);
           }}

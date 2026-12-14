@@ -1,4 +1,4 @@
-import { Cpu, Gauge, Timer, Zap } from 'lucide-react';
+import { Activity, Brain, Cpu, Gauge, Timer, Zap } from 'lucide-react';
 import type { TurnTelemetry } from '../core/types';
 
 interface TelemetryStripProps {
@@ -10,6 +10,10 @@ interface TelemetryStripProps {
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`;
   return `${(ms / 1000).toFixed(2)}s`;
+}
+
+function formatRate(rate: number): string {
+  return `${rate.toFixed(1)} tok/s`;
 }
 
 function cacheTone(hitRate: number | null): 'high' | 'mid' | 'low' {
@@ -26,6 +30,10 @@ export function TelemetryStrip({ telemetry, status, compact = false }: Telemetry
     telemetry?.cacheHitRate != null ? Math.round(telemetry.cacheHitRate * 100) : null;
   const tone = cacheTone(telemetry?.cacheHitRate ?? null);
 
+  const hasReasoningRate = telemetry?.reasoningTokPerSec != null;
+  const hasAnswerRate = telemetry?.answerTokPerSec != null;
+  const hasFallbackRate = !hasReasoningRate && !hasAnswerRate && telemetry?.tokPerSec != null;
+
   return (
     <div className={`telemetry-strip ${compact ? 'telemetry-strip--compact' : ''}`}>
       {status === 'stopped' && <span className="telemetry-pill telemetry-pill--stopped">Stopped</span>}
@@ -36,6 +44,36 @@ export function TelemetryStrip({ telemetry, status, compact = false }: Telemetry
             <span className="telemetry-pill" title="Time to first non-empty streamed token">
               <Zap size={11} />
               <span>{telemetry.ttftMs}ms TTFT</span>
+            </span>
+          )}
+
+          {hasReasoningRate && (
+            <span
+              className="telemetry-pill telemetry-pill--reasoning-speed"
+              title={`Reasoning decode throughput${telemetry.reasoningTokens != null ? ` (${telemetry.reasoningTokens} reasoning tok)` : ''}`}
+            >
+              <Brain size={11} />
+              <span>Think {formatRate(telemetry.reasoningTokPerSec!)}</span>
+            </span>
+          )}
+
+          {hasAnswerRate && (
+            <span
+              className="telemetry-pill telemetry-pill--answer-speed"
+              title={`Non-reasoning (answer) decode throughput${telemetry.answerTokens != null ? ` (${telemetry.answerTokens} answer tok)` : ''}`}
+            >
+              <Activity size={11} />
+              <span>
+                {hasReasoningRate ? 'Answer ' : ''}
+                {formatRate(telemetry.answerTokPerSec!)}
+              </span>
+            </span>
+          )}
+
+          {hasFallbackRate && (
+            <span className="telemetry-pill telemetry-pill--answer-speed" title="Overall decode throughput">
+              <Activity size={11} />
+              <span>{formatRate(telemetry.tokPerSec!)}</span>
             </span>
           )}
 

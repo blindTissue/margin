@@ -25,7 +25,10 @@ import { useSglangConnection } from './hooks/useSglangConnection';
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettingsFromStorage());
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1120 : true,
+  );
+  const [marginRailOpen, setMarginRailOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(false);
 
   const [focusedBranchId, setFocusedBranchId] = useState<BranchId | null>(null);
@@ -69,6 +72,7 @@ export function App() {
     setDraftComments([]);
     setFocusedBranchId(null);
     setHoveredBranchId(null);
+    setMarginRailOpen(true);
   }, [activeTree.id]);
 
   // Dismiss floating Comment popover or image lightbox on Escape
@@ -102,6 +106,9 @@ export function App() {
     () => draftComments.filter((d) => mainPathIds.has(d.anchorNodeId)),
     [draftComments, mainPathIds],
   );
+
+  const marginItemCount = visibleBranches.length + visibleDrafts.length;
+  const showMarginRail = marginItemCount > 0 && marginRailOpen;
 
   const visibleBranchesByNode = useMemo(() => {
     const map: Record<NodeId, SideBranchMeta[]> = {};
@@ -219,10 +226,24 @@ export function App() {
       window.removeEventListener('resize', onResize);
       ro?.disconnect();
     };
-  }, [activeTree, visibleBranches, visibleDrafts, sidebarOpen, inspectorOpen, measureAnchorTops]);
+  }, [
+    activeTree,
+    visibleBranches,
+    visibleDrafts,
+    sidebarOpen,
+    showMarginRail,
+    inspectorOpen,
+    measureAnchorTops,
+  ]);
+
+  const handleFocusBranch = useCallback((branchId: BranchId) => {
+    setMarginRailOpen(true);
+    setFocusedBranchId(branchId);
+  }, []);
 
   const handleStartCommentFromSelection = useCallback(() => {
     if (!selectionPopover) return;
+    setMarginRailOpen(true);
     const originEl = marginRailRef.current ?? workspaceGridRef.current;
     const initialTop = originEl
       ? Math.max(0, Math.round(selectionPopover.clientRect.top - originEl.getBoundingClientRect().top))
@@ -293,6 +314,9 @@ export function App() {
         title={activeTree.title}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((p) => !p)}
+        marginItemCount={marginItemCount}
+        marginRailOpen={marginRailOpen}
+        onToggleMarginRail={() => setMarginRailOpen((p) => !p)}
         inspectorOpen={inspectorOpen}
         onToggleInspector={() => setInspectorOpen((p) => !p)}
         settings={settings}
@@ -318,7 +342,10 @@ export function App() {
             if (selectionPopover) setSelectionPopover(null);
           }}
         >
-          <div className="workspace-grid" ref={workspaceGridRef}>
+          <div
+            className={`workspace-grid ${showMarginRail ? 'workspace-grid--with-margin' : 'workspace-grid--centered'}`}
+            ref={workspaceGridRef}
+          >
             <MainDocument
               tree={activeTree}
               visibleBranchesByNode={visibleBranchesByNode}
@@ -333,7 +360,7 @@ export function App() {
               onSelectAnchor={setSelectionPopover}
               onStartCommentFromSelection={handleStartCommentFromSelection}
               onDismissSelection={() => setSelectionPopover(null)}
-              onFocusBranch={setFocusedBranchId}
+              onFocusBranch={handleFocusBranch}
               onHoverBranch={setHoveredBranchId}
               onSendMain={conv.sendMainMessage}
               onStopMain={() => conv.stopStream('main')}
@@ -345,28 +372,30 @@ export function App() {
               onPreviewImage={setLightboxImage}
             />
 
-            <MarginRail
-              tree={activeTree}
-              visibleBranches={visibleBranches}
-              anchorTops={anchorTops}
-              draftComments={visibleDrafts}
-              focusedBranchId={focusedBranchId}
-              hoveredBranchId={hoveredBranchId}
-              mainReasoningEffort={mainReasoningEffort}
-              railRef={marginRailRef}
-              isBranchStreaming={conv.isBranchStreaming}
-              onSubmitDraft={handleSubmitDraft}
-              onCancelDraft={handleCancelDraft}
-              onFocusBranch={setFocusedBranchId}
-              onHoverBranch={setHoveredBranchId}
-              onSendFollowUp={conv.sendSideFollowUp}
-              onStopStream={conv.stopStream}
-              onToggleResolve={conv.toggleResolveBranch}
-              onPrepareMerge={conv.prepareMergePreview}
-              onCommitMerge={conv.commitMerge}
-              onPromote={conv.promoteBranch}
-              onPreviewImage={setLightboxImage}
-            />
+            {showMarginRail && (
+              <MarginRail
+                tree={activeTree}
+                visibleBranches={visibleBranches}
+                anchorTops={anchorTops}
+                draftComments={visibleDrafts}
+                focusedBranchId={focusedBranchId}
+                hoveredBranchId={hoveredBranchId}
+                mainReasoningEffort={mainReasoningEffort}
+                railRef={marginRailRef}
+                isBranchStreaming={conv.isBranchStreaming}
+                onSubmitDraft={handleSubmitDraft}
+                onCancelDraft={handleCancelDraft}
+                onFocusBranch={handleFocusBranch}
+                onHoverBranch={setHoveredBranchId}
+                onSendFollowUp={conv.sendSideFollowUp}
+                onStopStream={conv.stopStream}
+                onToggleResolve={conv.toggleResolveBranch}
+                onPrepareMerge={conv.prepareMergePreview}
+                onCommitMerge={conv.commitMerge}
+                onPromote={conv.promoteBranch}
+                onPreviewImage={setLightboxImage}
+              />
+            )}
           </div>
         </main>
 
@@ -374,6 +403,8 @@ export function App() {
           open={inspectorOpen}
           tree={activeTree}
           onClose={() => setInspectorOpen(false)}
+          onSwitchForkBranch={conv.switchForkBranch}
+          onFocusBranch={handleFocusBranch}
         />
       </div>
 

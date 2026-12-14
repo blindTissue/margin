@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   FlaskConical,
   GitBranch,
+  MessageSquareQuote,
   PanelLeft,
   RefreshCw,
   Settings,
@@ -17,6 +18,9 @@ interface HeaderBarProps {
   title: string;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
+  marginItemCount: number;
+  marginRailOpen: boolean;
+  onToggleMarginRail: () => void;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
   settings: AppSettings;
@@ -29,6 +33,9 @@ export function HeaderBar({
   title,
   sidebarOpen,
   onToggleSidebar,
+  marginItemCount,
+  marginRailOpen,
+  onToggleMarginRail,
   inspectorOpen,
   onToggleInspector,
   settings,
@@ -188,6 +195,20 @@ export function HeaderBar({
             </div>
           )}
         </div>
+
+        {marginItemCount > 0 && (
+          <button
+            type="button"
+            className={`pill-btn ${marginRailOpen ? 'pill-btn--active' : ''}`}
+            onClick={onToggleMarginRail}
+            title={marginRailOpen ? 'Hide margin comments rail' : 'Show margin comments rail'}
+          >
+            <MessageSquareQuote size={13} />
+            <span>
+              Notes ({marginItemCount})
+            </span>
+          </button>
+        )}
 
         <button
           type="button"

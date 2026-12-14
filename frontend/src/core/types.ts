@@ -12,12 +12,17 @@ export interface TextAnchor {
 
 export interface TurnTelemetry {
   model: string;
-  ttftMs: number | null;         // Request dispatch -> first non-empty streamed token
+  ttftMs: number | null;              // Request dispatch -> first non-empty streamed token
   totalMs: number;
   promptTokens: number | null;
   cachedTokens: number | null;
   completionTokens: number | null;
-  cacheHitRate: number | null;   // cachedTokens / promptTokens (0..1)
+  reasoningTokens?: number | null;
+  answerTokens?: number | null;
+  tokPerSec?: number | null;          // Overall decode speed (tok/s)
+  reasoningTokPerSec?: number | null; // Reasoning phase decode speed (tok/s)
+  answerTokPerSec?: number | null;    // Non-reasoning (answer) phase decode speed (tok/s)
+  cacheHitRate: number | null;        // cachedTokens / promptTokens (0..1)
   reasoningEffort: ReasoningEffort;
   isMock?: boolean;
 }

@@ -1,24 +1,29 @@
 import { useMemo, useState } from 'react';
-import { Check, Copy, GitBranch, X } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, GitBranch, X } from 'lucide-react';
 import {
   buildPrompt,
   extractSideOpeningQuestion,
   getChildrenMap,
+  getForkContinuationChildren,
   getMainPath,
+  getPathToNode,
 } from '../core/tree';
-import type { ConversationTree, NodeId, TreeNode } from '../core/types';
+import type { BranchId, ConversationTree, NodeId, TreeNode } from '../core/types';
 
 interface TreeInspectorDrawerProps {
   open: boolean;
   tree: ConversationTree;
   onClose: () => void;
-  onJumpToLeaf?: (forkNodeId: NodeId, childId: NodeId) => void;
+  onSwitchForkBranch?: (forkNodeId: NodeId, targetChildId: NodeId) => void;
+  onFocusBranch?: (branchId: BranchId) => void;
 }
 
 export function TreeInspectorDrawer({
   open,
   tree,
   onClose,
+  onSwitchForkBranch,
+  onFocusBranch,
 }: TreeInspectorDrawerProps) {
   const [selectedNodeId, setSelectedNodeId] = useState<NodeId>(tree.mainLeafId);
   const [copied, setCopied] = useState(false);
@@ -52,6 +57,41 @@ export function TreeInspectorDrawer({
     }
     return shared;
   }, [selectedPrompt, mainPrompt]);
+
+  const jumpAction = useMemo(() => {
+    if (!open || mainPathIds.has(effectiveSelectedId)) return null;
+    try {
+      const targetPath = getPathToNode(tree, effectiveSelectedId);
+      const mainPath = getMainPath(tree);
+      let lcaIdx = 0;
+      const minLen = Math.min(targetPath.length, mainPath.length);
+      while (lcaIdx + 1 < minLen && targetPath[lcaIdx + 1].id === mainPath[lcaIdx + 1].id) {
+        lcaIdx += 1;
+      }
+      const forkNode = targetPath[lcaIdx];
+      const nextChild = targetPath[lcaIdx + 1];
+      if (!forkNode || !nextChild) return null;
+
+      const { children } = getForkContinuationChildren(tree, forkNode.id);
+      if (children.some((c) => c.id === nextChild.id) && onSwitchForkBranch) {
+        return {
+          kind: 'switch' as const,
+          label: 'Switch Main Here',
+          run: () => onSwitchForkBranch(forkNode.id, nextChild.id),
+        };
+      }
+      if (tree.sideBranches[nextChild.id] && onFocusBranch) {
+        return {
+          kind: 'focus' as const,
+          label: 'Focus Margin Card',
+          run: () => onFocusBranch(nextChild.id),
+        };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }, [effectiveSelectedId, mainPathIds, onFocusBranch, onSwitchForkBranch, open, tree]);
 
   if (!open) return null;
 
@@ -163,10 +203,18 @@ export function TreeInspectorDrawer({
           <span>
             <code>buildPrompt(tree, "{effectiveSelectedId}")</code>
           </span>
-          <button type="button" className="pill-btn" onClick={() => void handleCopy()}>
-            {copied ? <Check size={12} /> : <Copy size={12} />}
-            <span>{copied ? 'Copied' : 'Copy JSON'}</span>
-          </button>
+          <div className="inspector-section-actions">
+            {jumpAction && (
+              <button type="button" className="pill-btn pill-btn--xs pill-btn--active" onClick={jumpAction.run}>
+                <ArrowUpRight size={12} />
+                <span>{jumpAction.label}</span>
+              </button>
+            )}
+            <button type="button" className="pill-btn pill-btn--xs" onClick={() => void handleCopy()}>
+              {copied ? <Check size={12} /> : <Copy size={12} />}
+              <span>{copied ? 'Copied' : 'Copy JSON'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="inspector-prefix-summary">

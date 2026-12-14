@@ -303,6 +303,10 @@ export async function streamMockCompletion(params: {
   );
   const cacheStats = cache.evaluateAndInsert(params.messages, generated.content);
   const startTime = performance.now();
+  let firstReasoningTime: number | null = null;
+  let lastReasoningTime: number | null = null;
+  let firstContentTime: number | null = null;
+  let lastContentTime: number | null = null;
   let content = '';
   let reasoningContent = '';
   let aborted = false;
@@ -316,6 +320,9 @@ export async function streamMockCompletion(params: {
     if (generated.reasoning) {
       const reasoningChunks = generated.reasoning.match(/\S+\s*/g) ?? [generated.reasoning];
       for (const chunk of reasoningChunks) {
+        const now = performance.now();
+        if (firstReasoningTime === null) firstReasoningTime = now;
+        lastReasoningTime = now;
         reasoningContent += chunk;
         params.onDelta?.({ reasoningDelta: chunk });
         await sleep(tokenDelay, params.signal);
@@ -324,6 +331,9 @@ export async function streamMockCompletion(params: {
 
     const contentChunks = generated.content.match(/\S+\s*|\n/g) ?? [generated.content];
     for (const chunk of contentChunks) {
+      const now = performance.now();
+      if (firstContentTime === null) firstContentTime = now;
+      lastContentTime = now;
       content += chunk;
       params.onDelta?.({ contentDelta: chunk });
       await sleep(tokenDelay, params.signal);
@@ -336,8 +346,21 @@ export async function streamMockCompletion(params: {
     }
   }
 
-  const completionTokens = Math.max(1, Math.ceil((content.length + reasoningContent.length) / 4));
-  const elapsedMs = Math.round(performance.now() - startTime);
+  const endTime = performance.now();
+  const reasoningTokens = reasoningContent ? Math.max(1, Math.ceil(reasoningContent.length / 4)) : 0;
+  const answerTokens = content ? Math.max(1, Math.ceil(content.length / 4)) : 0;
+  const completionTokens = Math.max(1, reasoningTokens + answerTokens);
+  const elapsedMs = Math.round(endTime - startTime);
+  const totalMs = Math.max(cacheStats.simulatedTtftMs + 20, elapsedMs);
+  const round1 = (v: number) => Math.round(v * 10) / 10;
+
+  const reasoningMs =
+    firstReasoningTime !== null
+      ? Math.max(1, (firstContentTime ?? lastReasoningTime ?? endTime) - firstReasoningTime)
+      : null;
+  const answerMs =
+    firstContentTime !== null ? Math.max(1, (lastContentTime ?? endTime) - firstContentTime) : null;
+  const decodeMs = Math.max(1, totalMs - cacheStats.simulatedTtftMs);
 
   return {
     content,
@@ -346,10 +369,17 @@ export async function streamMockCompletion(params: {
     telemetry: {
       model: MOCK_MODEL_NAME,
       ttftMs: cacheStats.simulatedTtftMs,
-      totalMs: Math.max(cacheStats.simulatedTtftMs + 20, elapsedMs),
+      totalMs,
       promptTokens: cacheStats.promptTokens,
       cachedTokens: cacheStats.cachedTokens,
       completionTokens,
+      reasoningTokens,
+      answerTokens,
+      tokPerSec: round1(completionTokens / (decodeMs / 1000)),
+      reasoningTokPerSec:
+        reasoningTokens > 0 && reasoningMs ? round1(reasoningTokens / (reasoningMs / 1000)) : null,
+      answerTokPerSec:
+        answerTokens > 0 && answerMs ? round1(answerTokens / (answerMs / 1000)) : null,
       cacheHitRate: cacheStats.cacheHitRate,
       reasoningEffort: params.reasoningEffort,
       isMock: true,
@@ -413,7 +443,12 @@ export function createDemoConversationTree(cache: MockPrefixCache = sharedMockPr
       totalMs: coldStats.simulatedTtftMs + 420,
       promptTokens: coldStats.promptTokens,
       cachedTokens: coldStats.cachedTokens,
-      completionTokens: Math.ceil(r1Content.length / 4),
+      completionTokens: Math.ceil((r1Content.length + r1Reasoning.length) / 4),
+      reasoningTokens: Math.ceil(r1Reasoning.length / 4),
+      answerTokens: Math.ceil(r1Content.length / 4),
+      tokPerSec: 68.4,
+      reasoningTokPerSec: 54.2,
+      answerTokPerSec: 74.8,
       cacheHitRate: coldStats.cacheHitRate,
       reasoningEffort: 'high',
       isMock: true,
@@ -473,7 +508,12 @@ export function createDemoConversationTree(cache: MockPrefixCache = sharedMockPr
       totalMs: warmStats.simulatedTtftMs + 140,
       promptTokens: warmStats.promptTokens,
       cachedTokens: warmStats.cachedTokens,
-      completionTokens: Math.ceil(sideReply.length / 4),
+      completionTokens: Math.ceil((sideReply.length + 64) / 4),
+      reasoningTokens: 16,
+      answerTokens: Math.ceil(sideReply.length / 4),
+      tokPerSec: 76.2,
+      reasoningTokPerSec: 61.5,
+      answerTokPerSec: 82.4,
       cacheHitRate: warmStats.cacheHitRate,
       reasoningEffort: 'low',
       isMock: true,
