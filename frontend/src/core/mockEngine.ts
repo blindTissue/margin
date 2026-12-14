@@ -9,7 +9,13 @@ import {
   startAssistantTurn,
   updateStreamingAssistantNode,
 } from './tree';
-import type { ChatMessage, ConversationTree, ReasoningEffort, TurnTelemetry } from './types';
+import type {
+  ChatMessage,
+  ConversationTree,
+  ReasoningEffort,
+  TurnTelemetry,
+  WebActivityEvent,
+} from './types';
 
 export const MOCK_MODEL_NAME = 'Qwen4-35B-A3B (Mock)';
 
@@ -284,11 +290,16 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 export async function streamMockCompletion(params: {
   messages: ChatMessage[];
   reasoningEffort: ReasoningEffort;
+  webSearch?: boolean;
   isCondense?: boolean;
   cache?: MockPrefixCache;
   signal?: AbortSignal;
   fast?: boolean;
-  onDelta?: (delta: { contentDelta?: string; reasoningDelta?: string }) => void;
+  onDelta?: (delta: {
+    contentDelta?: string;
+    reasoningDelta?: string;
+    webEvent?: WebActivityEvent;
+  }) => void;
 }): Promise<{
   content: string;
   reasoningContent: string;
@@ -301,7 +312,21 @@ export async function streamMockCompletion(params: {
     params.reasoningEffort,
     Boolean(params.isCondense),
   );
-  const cacheStats = cache.evaluateAndInsert(params.messages, generated.content);
+  const lastUserMsg = [...params.messages].reverse().find((m) => m.role === 'user');
+  const lastUserText = lastUserMsg ? getChatMessageText(lastUserMsg.content) : '';
+  const mockQuery = lastUserText.replace(/\s+/g, ' ').trim().slice(0, 72) || 'SGLang RadixAttention';
+
+  const finalGeneratedContent = params.webSearch
+    ? [
+        generated.content,
+        '',
+        '**Sources consulted (Mock Web Agent):**',
+        '- [SGLang RadixAttention Blog](https://www.lmsys.org/blog/2024-01-17-sglang/)',
+        '- [RadixAttention Paper (arXiv)](https://arxiv.org/abs/2312.07104)',
+      ].join('\n')
+    : generated.content;
+
+  const cacheStats = cache.evaluateAndInsert(params.messages, finalGeneratedContent);
   const startTime = performance.now();
   let firstReasoningTime: number | null = null;
   let lastReasoningTime: number | null = null;
@@ -317,6 +342,62 @@ export async function streamMockCompletion(params: {
   try {
     await sleep(ttftWait, params.signal);
 
+    if (params.webSearch && !params.isCondense) {
+      const searchId = `mock_search_${Date.now()}`;
+      const fetchId = `mock_fetch_${Date.now()}`;
+      const mockResults = [
+        {
+          title: 'Fast and Expressive LLM Inference with RadixAttention and SGLang',
+          url: 'https://www.lmsys.org/blog/2024-01-17-sglang/',
+          snippet: 'RadixAttention automatically reuses KV cache across multi-turn and branching LLM programs.',
+        },
+        {
+          title: 'SGLang: Efficient Execution of Structured Language Model Programs (arXiv)',
+          url: 'https://arxiv.org/abs/2312.07104',
+          snippet: 'Technical paper detailing RadixAttention prefix caching and LRU eviction.',
+        },
+      ];
+      params.onDelta?.({
+        webEvent: {
+          id: searchId,
+          type: 'web_search',
+          status: 'running',
+          query: mockQuery,
+        },
+      });
+      await sleep(params.fast ? 5 : 40, params.signal);
+      params.onDelta?.({
+        webEvent: {
+          id: searchId,
+          type: 'web_search',
+          status: 'done',
+          query: mockQuery,
+          provider: 'mock',
+          results: mockResults,
+        },
+      });
+      params.onDelta?.({
+        webEvent: {
+          id: fetchId,
+          type: 'fetch_url',
+          status: 'running',
+          url: mockResults[0].url,
+        },
+      });
+      await sleep(params.fast ? 5 : 40, params.signal);
+      params.onDelta?.({
+        webEvent: {
+          id: fetchId,
+          type: 'fetch_url',
+          status: 'done',
+          url: mockResults[0].url,
+          title: mockResults[0].title,
+          charCount: 4210,
+          truncated: false,
+        },
+      });
+    }
+
     if (generated.reasoning) {
       const reasoningChunks = generated.reasoning.match(/\S+\s*/g) ?? [generated.reasoning];
       for (const chunk of reasoningChunks) {
@@ -329,7 +410,7 @@ export async function streamMockCompletion(params: {
       }
     }
 
-    const contentChunks = generated.content.match(/\S+\s*|\n/g) ?? [generated.content];
+    const contentChunks = finalGeneratedContent.match(/\S+\s*|\n/g) ?? [finalGeneratedContent];
     for (const chunk of contentChunks) {
       const now = performance.now();
       if (firstContentTime === null) firstContentTime = now;

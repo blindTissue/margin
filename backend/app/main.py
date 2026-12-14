@@ -10,6 +10,7 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+from .agent import DEFAULT_MAX_TOOL_ROUNDS, stream_web_agent_completions
 from .config import (
     get_default_upstream_url,
     get_frontend_dist_dir,
@@ -108,6 +109,13 @@ def create_app(
         if not isinstance(raw_body, dict):
             raise HTTPException(status_code=400, detail="Request body must be a JSON object")
 
+        web_search_enabled = bool(raw_body.get("web_search", False))
+        raw_max_rounds = raw_body.get("max_tool_rounds", DEFAULT_MAX_TOOL_ROUNDS)
+        try:
+            max_tool_rounds = int(raw_max_rounds)
+        except (TypeError, ValueError):
+            max_tool_rounds = DEFAULT_MAX_TOOL_ROUNDS
+
         payload = prepare_chat_payload(raw_body, reasoning_off_mode=get_reasoning_off_mode())
         client: httpx.AsyncClient = request.app.state.http_client
         target_url = f"{upstream}/chat/completions"
@@ -116,6 +124,24 @@ def create_app(
         forward_headers["Content-Type"] = "application/json"
         if payload["stream"]:
             forward_headers["Accept"] = "text/event-stream"
+
+        if web_search_enabled and payload["stream"]:
+            return StreamingResponse(
+                stream_web_agent_completions(
+                    client=client,
+                    target_url=target_url,
+                    base_payload=payload,
+                    forward_headers=forward_headers,
+                    max_tool_rounds=max_tool_rounds,
+                ),
+                status_code=200,
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "Connection": "keep-alive",
+                    "X-Accel-Buffering": "no",
+                },
+            )
 
         if not payload["stream"]:
             try:

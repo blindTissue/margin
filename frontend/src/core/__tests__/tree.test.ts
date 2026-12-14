@@ -508,4 +508,51 @@ describe('Prefix-Tree Core Invariants', () => {
     const switchedBack = switchMainPathToIncludeNode(switched, altR1.node.id, 2500);
     expect(switchedBack.mainLeafId).toBe(altR1.node.id);
   });
+
+  it('freezes webActivity metadata on finalized assistant nodes and strictly excludes it from buildPrompt', () => {
+    let t = createConversationTree({ now: 1000 });
+    const u1 = appendMainUserTurn(t, 'Search latest SGLang release', 1100);
+    const started = startAssistantTurn(u1.tree, { parentId: u1.node.id, now: 1200 });
+    t = updateStreamingAssistantNode(
+      started.tree,
+      started.node.id,
+      {
+        webEvent: {
+          id: 'call_1',
+          type: 'web_search',
+          status: 'running',
+          query: 'SGLang release',
+        },
+      },
+      1210,
+    );
+    t = updateStreamingAssistantNode(
+      t,
+      started.node.id,
+      {
+        webEvent: {
+          id: 'call_1',
+          type: 'web_search',
+          status: 'done',
+          query: 'SGLang release',
+          results: [{ title: 'SGLang Docs', url: 'https://sgl-project.github.io/' }],
+        },
+        contentDelta: 'Latest SGLang supports RadixAttention.',
+      },
+      1220,
+    );
+    t = finalizeAssistantNode(t, started.node.id, { status: 'final', now: 1230 });
+
+    const finalNode = t.nodes[started.node.id];
+    expect(finalNode.webActivity).toHaveLength(1);
+    expect(Object.isFrozen(finalNode.webActivity)).toBe(true);
+    expect(Object.isFrozen(finalNode.webActivity?.[0])).toBe(true);
+
+    const prompt = buildPrompt(t, finalNode.id);
+    expect(JSON.stringify(prompt)).not.toContain('sgl-project.github.io');
+    expect(prompt[2]).toEqual({
+      role: 'assistant',
+      content: 'Latest SGLang supports RadixAttention.',
+    });
+  });
 });

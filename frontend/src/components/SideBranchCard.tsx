@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   GitMerge,
+  Globe,
   ImagePlus,
   Loader2,
   RotateCcw,
@@ -30,6 +31,7 @@ import type { MergePreviewResult } from '../hooks/useConversations';
 import { MarkdownMessage } from './MarkdownMessage';
 import { TelemetryStrip } from './TelemetryStrip';
 import { ThinkingBlock } from './ThinkingBlock';
+import { WebActivityBlock } from './WebActivityBlock';
 
 interface SideBranchCardProps {
   tree: ConversationTree;
@@ -37,6 +39,7 @@ interface SideBranchCardProps {
   focused: boolean;
   hovered: boolean;
   mainReasoningEffort: ReasoningEffort;
+  mainWebSearch?: boolean;
   isStreaming: boolean;
   onFocus: (branchId: BranchId) => void;
   onHover: (branchId: BranchId | null) => void;
@@ -45,6 +48,7 @@ interface SideBranchCardProps {
     text: string,
     effort: ReasoningEffort,
     images?: ImageAttachment[],
+    webSearch?: boolean,
   ) => Promise<void>;
   onStopStream: (branchId: BranchId) => void;
   onToggleResolve: (branchId: BranchId) => void;
@@ -69,6 +73,7 @@ export function SideBranchCard({
   focused,
   hovered,
   mainReasoningEffort,
+  mainWebSearch = false,
   isStreaming,
   onFocus,
   onHover,
@@ -88,6 +93,7 @@ export function SideBranchCard({
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(mainReasoningEffort);
+  const [webSearch, setWebSearch] = useState<boolean>(mainWebSearch);
   const [collapsed, setCollapsed] = useState<boolean>(
     branch.status === 'resolved' || branch.status === 'merged',
   );
@@ -159,7 +165,7 @@ export function SideBranchCard({
     const imgs = followUpImages.length > 0 ? followUpImages : undefined;
     setFollowUp('');
     setFollowUpImages([]);
-    await onSendFollowUp(branch.id, text, reasoningEffort, imgs);
+    await onSendFollowUp(branch.id, text, reasoningEffort, imgs, webSearch);
   };
 
   const handleStartMerge = async () => {
@@ -299,6 +305,12 @@ export function SideBranchCard({
               className={`side-turn side-turn--assistant ${highlightedNodeId === node.id ? 'side-turn--jump-highlight' : ''}`}
               data-node-id={node.id}
             >
+              <WebActivityBlock
+                webActivity={node.webActivity}
+                isStreaming={node.status === 'streaming'}
+                hasAnswerContent={node.content.length > 0}
+                compact
+              />
               <ThinkingBlock
                 reasoningContent={node.reasoningContent}
                 isStreaming={node.status === 'streaming'}
@@ -453,6 +465,17 @@ export function SideBranchCard({
             >
               <ImagePlus size={13} />
               <span>Image{followUpImages.length > 0 ? ` (${followUpImages.length})` : ''}</span>
+            </button>
+            <button
+              type="button"
+              className={`pill-btn pill-btn--xs ${webSearch ? 'pill-btn--web-active' : ''}`}
+              onClick={() => setWebSearch((prev) => !prev)}
+              disabled={isStreaming}
+              aria-pressed={webSearch}
+              title="Enable autonomous web search & page reading for this side reply (defaults to main thread setting to preserve KV prefix)"
+            >
+              <Globe size={12} />
+              <span>Web{webSearch ? ': On' : ''}</span>
             </button>
             <label className="effort-select-wrap">
               <span>Reasoning:</span>

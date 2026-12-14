@@ -8,6 +8,7 @@ import {
   GitBranch,
   GitFork,
   GitMerge,
+  Globe,
   ImagePlus,
   MessageSquarePlus,
   Pencil,
@@ -41,6 +42,7 @@ import { MarkdownMessage, type AnchorHighlightItem } from './MarkdownMessage';
 import type { DraftCommentState } from './MarginRail';
 import { TelemetryStrip } from './TelemetryStrip';
 import { ThinkingBlock } from './ThinkingBlock';
+import { WebActivityBlock } from './WebActivityBlock';
 
 export interface SelectionPopoverState {
   anchorNodeId: NodeId;
@@ -59,6 +61,8 @@ interface MainDocumentProps {
   mockMode: boolean;
   mainReasoningEffort: ReasoningEffort;
   onChangeMainReasoningEffort: (effort: ReasoningEffort) => void;
+  mainWebSearch: boolean;
+  onChangeMainWebSearch: (enabled: boolean) => void;
   selectionPopover: SelectionPopoverState | null;
   onSelectAnchor: (payload: SelectionPopoverState) => void;
   onStartCommentFromSelection: () => void;
@@ -69,6 +73,7 @@ interface MainDocumentProps {
     text: string,
     effort: ReasoningEffort,
     images?: ImageAttachment[],
+    webSearch?: boolean,
   ) => Promise<void>;
   onStopMain: () => void;
   onSwitchForkBranch: (forkNodeId: NodeId, targetChildId: NodeId) => void;
@@ -77,16 +82,19 @@ interface MainDocumentProps {
     text: string,
     effort: ReasoningEffort,
     images?: ImageAttachment[],
+    webSearch?: boolean,
   ) => Promise<void>;
   onRegenerateAssistant?: (
     targetAssistantNodeId: NodeId,
     effort: ReasoningEffort,
+    webSearch?: boolean,
   ) => Promise<void>;
   onBranchFromAssistant?: (
     anchorAssistantNodeId: NodeId,
     text: string,
     effort: ReasoningEffort,
     images?: ImageAttachment[],
+    webSearch?: boolean,
   ) => Promise<void>;
   onLoadDemoThread: () => void;
   registerNodeElement: (nodeId: NodeId, el: HTMLElement | null) => void;
@@ -291,6 +299,8 @@ export function MainDocument({
   mockMode,
   mainReasoningEffort,
   onChangeMainReasoningEffort,
+  mainWebSearch,
+  onChangeMainWebSearch,
   selectionPopover,
   onSelectAnchor,
   onStartCommentFromSelection,
@@ -362,7 +372,7 @@ export function MainDocument({
     setEditUserText('');
     setEditUserImages([]);
     onDismissSelection();
-    await onEditAndForkUser(nodeId, trimmed, editEffort, imgs);
+    await onEditAndForkUser(nodeId, trimmed, editEffort, imgs, mainWebSearch);
   };
 
   const openBranchFromAssistant = (nodeId: NodeId) => {
@@ -378,7 +388,7 @@ export function MainDocument({
     setBranchingFromNodeId(null);
     setBranchText('');
     onDismissSelection();
-    await onBranchFromAssistant(anchorNodeId, trimmed, branchEffort);
+    await onBranchFromAssistant(anchorNodeId, trimmed, branchEffort, undefined, mainWebSearch);
   };
 
   const mainPath = getMainPath(tree).filter((n) => n.kind !== 'system');
@@ -409,7 +419,7 @@ export function MainDocument({
     setPendingImages([]);
     setAttachError(null);
     onDismissSelection();
-    await onSendMain(text, reasoningEffort, imgs);
+    await onSendMain(text, reasoningEffort, imgs, mainWebSearch);
   };
 
   return (
@@ -753,7 +763,9 @@ export function MainDocument({
                       <button
                         type="button"
                         className="turn-action-btn"
-                        onClick={() => void onRegenerateAssistant(node.id, reasoningEffort)}
+                        onClick={() =>
+                          void onRegenerateAssistant(node.id, reasoningEffort, mainWebSearch)
+                        }
                         disabled={isMainStreaming}
                         title={`Regenerate reply as a new version (effort: ${reasoningEffort}) — keeps [Root .. U_k] KV-cached`}
                       >
@@ -779,6 +791,12 @@ export function MainDocument({
                     )}
                   </div>
                 </div>
+
+                <WebActivityBlock
+                  webActivity={node.webActivity}
+                  isStreaming={node.status === 'streaming'}
+                  hasAnswerContent={node.content.length > 0}
+                />
 
                 <ThinkingBlock
                   reasoningContent={node.reasoningContent}
@@ -984,6 +1002,21 @@ export function MainDocument({
             >
               <ImagePlus size={14} />
               <span>Image{pendingImages.length > 0 ? ` (${pendingImages.length})` : ''}</span>
+            </button>
+            <button
+              type="button"
+              className={`pill-btn ${mainWebSearch ? 'pill-btn--web-active' : ''}`}
+              onClick={() => onChangeMainWebSearch(!mainWebSearch)}
+              disabled={isMainStreaming}
+              aria-pressed={mainWebSearch}
+              title={
+                mainWebSearch
+                  ? 'Web access ON — assistant can autonomously search the web and read pages (up to 5 rounds)'
+                  : 'Enable autonomous web search and URL reading for assistant turns'
+              }
+            >
+              <Globe size={13} />
+              <span>Web{mainWebSearch ? ': On' : ''}</span>
             </button>
             <label className="effort-select-wrap">
               <span>Reasoning:</span>

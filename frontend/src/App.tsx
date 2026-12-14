@@ -43,6 +43,7 @@ export function App() {
   const [draftComments, setDraftComments] = useState<DraftCommentState[]>([]);
   const [lightboxImage, setLightboxImage] = useState<ImageAttachment | null>(null);
   const [mainReasoningEffort, setMainReasoningEffort] = useState<ReasoningEffort>('high');
+  const [mainWebSearch, setMainWebSearch] = useState<boolean>(false);
 
   const workspaceScrollRef = useRef<HTMLElement | null>(null);
   const workspaceGridRef = useRef<HTMLDivElement | null>(null);
@@ -407,6 +408,7 @@ export function App() {
     hoveredBranchId,
     sidebarOpen,
     inspectorOpen,
+    settings.inspectorWidth,
   ]);
 
   const handleFocusBranch = useCallback((branchId: BranchId) => {
@@ -537,10 +539,18 @@ export function App() {
       question: string,
       effort: ReasoningEffort,
       images?: ImageAttachment[],
+      webSearch?: boolean,
     ) => {
       setDraftComments((prev) => prev.filter((d) => d.id !== draftId));
       setHoveredBranchId((prev) => (prev === draftId ? null : prev));
-      const newBranchId = await conv.openSideBranch(anchorNodeId, anchor, question, effort, images);
+      const newBranchId = await conv.openSideBranch(
+        anchorNodeId,
+        anchor,
+        question,
+        effort,
+        images,
+        webSearch,
+      );
       if (newBranchId) {
         setFocusedBranchId(newBranchId);
       } else {
@@ -618,6 +628,8 @@ export function App() {
               mockMode={settings.mockMode}
               mainReasoningEffort={mainReasoningEffort}
               onChangeMainReasoningEffort={setMainReasoningEffort}
+              mainWebSearch={mainWebSearch}
+              onChangeMainWebSearch={setMainWebSearch}
               selectionPopover={selectionPopover}
               onSelectAnchor={setSelectionPopover}
               onStartCommentFromSelection={handleStartCommentFromSelection}
@@ -646,6 +658,7 @@ export function App() {
                 focusedBranchId={focusedBranchId}
                 hoveredBranchId={hoveredBranchId}
                 mainReasoningEffort={mainReasoningEffort}
+                mainWebSearch={mainWebSearch}
                 railRef={marginRailRef}
                 isBranchStreaming={conv.isBranchStreaming}
                 onSubmitDraft={handleSubmitDraft}
@@ -670,6 +683,8 @@ export function App() {
         <TreeInspectorDrawer
           open={inspectorOpen}
           tree={activeTree}
+          width={settings.inspectorWidth}
+          onChangeWidth={(nextWidth) => updateSettings({ inspectorWidth: nextWidth })}
           onClose={() => setInspectorOpen(false)}
           onSwitchForkBranch={conv.switchForkBranch}
           onFocusBranch={handleFocusBranch}

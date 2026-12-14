@@ -5,6 +5,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Clock,
+  Globe,
   ImagePlus,
   MessageSquareQuote,
   Send,
@@ -109,6 +110,7 @@ interface DraftCommentCardProps {
   focused: boolean;
   hovered: boolean;
   mainReasoningEffort: ReasoningEffort;
+  mainWebSearch?: boolean;
   onFocus: (draftId: string) => void;
   onHover: (draftId: string | null) => void;
   onSubmit: (
@@ -118,6 +120,7 @@ interface DraftCommentCardProps {
     question: string,
     effort: ReasoningEffort,
     images?: ImageAttachment[],
+    webSearch?: boolean,
   ) => Promise<void>;
   onCancel: (draftId: string) => void;
   onPreviewImage?: (img: ImageAttachment) => void;
@@ -127,6 +130,7 @@ interface QueuedDraftSubmission {
   question: string;
   effort: ReasoningEffort;
   images?: ImageAttachment[];
+  webSearch?: boolean;
 }
 
 function DraftCommentCard({
@@ -135,6 +139,7 @@ function DraftCommentCard({
   focused,
   hovered,
   mainReasoningEffort,
+  mainWebSearch = false,
   onFocus,
   onHover,
   onSubmit,
@@ -144,6 +149,7 @@ function DraftCommentCard({
   const [question, setQuestion] = useState('');
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const [effort, setEffort] = useState<ReasoningEffort>(mainReasoningEffort);
+  const [webSearch, setWebSearch] = useState<boolean>(mainWebSearch);
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -181,6 +187,7 @@ function DraftCommentCard({
       queued.question,
       queued.effort,
       queued.images,
+      queued.webSearch,
     );
   }, [queued, canDispatchNow, draft.id, draft.anchorNodeId, draft.anchor, onSubmit]);
 
@@ -207,13 +214,13 @@ function DraftCommentCard({
     if (!q && images.length === 0) return;
     const imgs = images.length > 0 ? images : undefined;
     if (isAnchorStreaming) {
-      setQueued({ question: q, effort, images: imgs });
+      setQueued({ question: q, effort, images: imgs, webSearch });
       return;
     }
     if (!canDispatchNow) return;
     setQuestion('');
     setImages([]);
-    await onSubmit(draft.id, draft.anchorNodeId, draft.anchor, q, effort, imgs);
+    await onSubmit(draft.id, draft.anchorNodeId, draft.anchor, q, effort, imgs, webSearch);
   };
 
   if (collapsed) {
@@ -444,6 +451,19 @@ function DraftCommentCard({
                 <ImagePlus size={13} />
                 <span>Image{images.length > 0 ? ` (${images.length})` : ''}</span>
               </button>
+              <button
+                type="button"
+                className={`pill-btn pill-btn--xs ${webSearch ? 'pill-btn--web-active' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setWebSearch((prev) => !prev);
+                }}
+                aria-pressed={webSearch}
+                title="Enable autonomous web search & page reading for this side question (inherits main thread setting by default)"
+              >
+                <Globe size={12} />
+                <span>Web{webSearch ? ': On' : ''}</span>
+              </button>
               <label className="effort-select-wrap" onClick={(e) => e.stopPropagation()}>
                 <span>Reasoning:</span>
                 <select
@@ -498,6 +518,7 @@ interface MarginRailProps {
   focusedBranchId: BranchId | null;
   hoveredBranchId: BranchId | null;
   mainReasoningEffort: ReasoningEffort;
+  mainWebSearch?: boolean;
   railRef?: React.Ref<HTMLDivElement>;
   isBranchStreaming: (branchKey: 'main' | BranchId) => boolean;
   onSubmitDraft: (
@@ -507,6 +528,7 @@ interface MarginRailProps {
     question: string,
     effort: ReasoningEffort,
     images?: ImageAttachment[],
+    webSearch?: boolean,
   ) => Promise<void>;
   onCancelDraft: (draftId: string) => void;
   onFocusBranch: (branchId: BranchId) => void;
@@ -516,6 +538,7 @@ interface MarginRailProps {
     text: string,
     effort: ReasoningEffort,
     images?: ImageAttachment[],
+    webSearch?: boolean,
   ) => Promise<void>;
   onStopStream: (branchId: BranchId) => void;
   onToggleResolve: (branchId: BranchId) => void;
@@ -544,6 +567,7 @@ export function MarginRail({
   focusedBranchId,
   hoveredBranchId,
   mainReasoningEffort,
+  mainWebSearch = false,
   railRef,
   isBranchStreaming,
   onSubmitDraft,
@@ -836,6 +860,7 @@ export function MarginRail({
                     focused={focusedBranchId === item.draft.id}
                     hovered={hoveredBranchId === item.draft.id}
                     mainReasoningEffort={mainReasoningEffort}
+                    mainWebSearch={mainWebSearch}
                     onFocus={onFocusBranch}
                     onHover={onHoverBranch}
                     onSubmit={onSubmitDraft}
@@ -862,6 +887,7 @@ export function MarginRail({
                   focused={focusedBranchId === item.branch.id}
                   hovered={hoveredBranchId === item.branch.id}
                   mainReasoningEffort={mainReasoningEffort}
+                  mainWebSearch={mainWebSearch}
                   isStreaming={isBranchStreaming(item.branch.id)}
                   collapseControl={collapseControl}
                   expandNonce={

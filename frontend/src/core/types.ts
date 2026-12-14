@@ -46,6 +46,26 @@ export interface ImageAttachment {
   readonly height?: number;
 }
 
+export interface WebSearchSource {
+  readonly title: string;
+  readonly url: string;
+  readonly snippet?: string;
+}
+
+export interface WebActivityEvent {
+  readonly id: string;
+  readonly type: 'web_search' | 'fetch_url' | 'error';
+  readonly status: 'running' | 'done' | 'error';
+  readonly query?: string;
+  readonly provider?: string;
+  readonly url?: string;
+  readonly title?: string;
+  readonly results?: readonly WebSearchSource[];
+  readonly charCount?: number;
+  readonly truncated?: boolean;
+  readonly error?: string;
+}
+
 export interface TreeNode {
   readonly id: NodeId;
   readonly parentId: NodeId | null;
@@ -54,6 +74,7 @@ export interface TreeNode {
   readonly content: string;                      // Immutable once status !== 'streaming'
   readonly images?: readonly ImageAttachment[];  // Optional immutable user image attachments
   readonly reasoningContent?: string;            // Displayed in collapsible UI; NEVER sent in buildPrompt
+  readonly webActivity?: readonly WebActivityEvent[]; // Displayed in collapsible UI; NEVER sent in buildPrompt
   readonly anchor?: TextAnchor;                  // Present on kind === 'side_opening'
   readonly mergeMeta?: MergeMeta;                // Present on kind === 'merge'
   readonly status: 'streaming' | 'final' | 'stopped' | 'error';

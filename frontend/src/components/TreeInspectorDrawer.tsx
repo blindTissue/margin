@@ -1,5 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Check, Copy, GitBranch, X } from 'lucide-react';
+import {
+  INSPECTOR_DEFAULT_WIDTH,
+  INSPECTOR_MAX_WIDTH,
+  INSPECTOR_MIN_WIDTH,
+  clampInspectorWidth,
+} from '../core/storage';
 import {
   buildPrompt,
   computeConversationCacheStats,
@@ -14,6 +20,8 @@ import type { BranchId, ConversationTree, NodeId, TreeNode } from '../core/types
 interface TreeInspectorDrawerProps {
   open: boolean;
   tree: ConversationTree;
+  width?: number;
+  onChangeWidth?: (width: number) => void;
   onClose: () => void;
   onSwitchForkBranch?: (forkNodeId: NodeId, targetChildId: NodeId) => void;
   onFocusBranch?: (branchId: BranchId) => void;
@@ -23,6 +31,8 @@ interface TreeInspectorDrawerProps {
 export function TreeInspectorDrawer({
   open,
   tree,
+  width = INSPECTOR_DEFAULT_WIDTH,
+  onChangeWidth,
   onClose,
   onSwitchForkBranch,
   onFocusBranch,
@@ -30,6 +40,46 @@ export function TreeInspectorDrawer({
 }: TreeInspectorDrawerProps) {
   const [selectedNodeId, setSelectedNodeId] = useState<NodeId>(tree.mainLeafId);
   const [copied, setCopied] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setSelectedNodeId(tree.mainLeafId);
+    }
+    // Sync selection to the latest mainLeafId when opening the drawer or switching conversations
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, tree.id]);
+
+  useEffect(() => {
+    if (!isDragging) return;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMouseMove = (e: MouseEvent) => {
+      const state = dragStateRef.current;
+      if (!state || !onChangeWidth) return;
+      const delta = state.startX - e.clientX;
+      const next = clampInspectorWidth(state.startWidth + delta, window.innerWidth);
+      onChangeWidth(next);
+    };
+
+    const onMouseUp = () => {
+      dragStateRef.current = null;
+      setIsDragging(false);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [isDragging, onChangeWidth]);
 
   const effectiveSelectedId = tree.nodes[selectedNodeId] ? selectedNodeId : tree.mainLeafId;
 
@@ -187,7 +237,42 @@ export function TreeInspectorDrawer({
   };
 
   return (
-    <aside className="inspector-drawer" aria-label="Tree and Prompt Inspector">
+    <aside
+      className={`inspector-drawer ${isDragging ? 'inspector-drawer--resizing' : ''}`}
+      style={{ width: `${width}px` }}
+      aria-label="Tree and Prompt Inspector"
+    >
+      {onChangeWidth && (
+        <div
+          className={`inspector-resize-handle ${isDragging ? 'inspector-resize-handle--active' : ''}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize Tree Inspector"
+          aria-valuemin={INSPECTOR_MIN_WIDTH}
+          aria-valuemax={INSPECTOR_MAX_WIDTH}
+          aria-valuenow={width}
+          tabIndex={0}
+          title="Drag to resize Tree Inspector (double-click to reset)"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            dragStateRef.current = { startX: e.clientX, startWidth: width };
+            setIsDragging(true);
+          }}
+          onDoubleClick={() => onChangeWidth(INSPECTOR_DEFAULT_WIDTH)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              onChangeWidth(clampInspectorWidth(width + 24, window.innerWidth));
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              onChangeWidth(clampInspectorWidth(width - 24, window.innerWidth));
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              onChangeWidth(INSPECTOR_DEFAULT_WIDTH);
+            }
+          }}
+        />
+      )}
       <div className="inspector-header">
         <div className="inspector-title">
           <GitBranch size={15} />
@@ -252,6 +337,9 @@ export function TreeInspectorDrawer({
           </span>
           {selectedNode?.reasoningContent && (
             <span className="inspector-excluded-note">reasoningContent excluded ✓</span>
+          )}
+          {selectedNode?.webActivity && selectedNode.webActivity.length > 0 && (
+            <span className="inspector-excluded-note">webActivity excluded ✓</span>
           )}
         </div>
 

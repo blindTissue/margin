@@ -1,12 +1,17 @@
-import type { ChatMessage, ReasoningEffort, TurnTelemetry } from './types';
+import type { ChatMessage, ReasoningEffort, TurnTelemetry, WebActivityEvent } from './types';
 
 export interface StreamCompletionParams {
   messages: ChatMessage[];
   model: string;
   reasoningEffort: ReasoningEffort;
+  webSearch?: boolean;
   upstreamBaseUrl?: string;
   signal?: AbortSignal;
-  onDelta?: (delta: { contentDelta?: string; reasoningDelta?: string }) => void;
+  onDelta?: (delta: {
+    contentDelta?: string;
+    reasoningDelta?: string;
+    webEvent?: WebActivityEvent;
+  }) => void;
 }
 
 export interface StreamCompletionResult {
@@ -22,6 +27,7 @@ export interface ModelsResponse {
 
 interface RawSseChunk {
   model?: string;
+  margin_web_event?: WebActivityEvent;
   choices?: Array<{
     delta?: {
       content?: string | null;
@@ -98,6 +104,7 @@ export async function streamChatCompletion(
         stream: true,
         stream_options: { include_usage: true },
         reasoning_effort: params.reasoningEffort,
+        ...(params.webSearch ? { web_search: true } : {}),
       }),
       signal: params.signal,
     });
@@ -151,6 +158,10 @@ export async function streamChatCompletion(
 
       if (parsed.model) {
         resolvedModel = parsed.model;
+      }
+
+      if (parsed.margin_web_event) {
+        params.onDelta?.({ webEvent: parsed.margin_web_event });
       }
 
       const delta = parsed.choices?.[0]?.delta;

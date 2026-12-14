@@ -679,4 +679,63 @@ describe('margin-chat Mock Mode End-to-End UI Flow', () => {
       expect(scrollToMock).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
     });
   }, 15000);
+
+  it('resizes the Tree Inspector drawer horizontally via drag, keyboard, and double-click reset', () => {
+    render(<App />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Tree Inspector/i }));
+    const inspector = screen.getByLabelText('Tree and Prompt Inspector');
+    const handle = screen.getByRole('separator', { name: /Resize Tree Inspector/i });
+
+    expect(inspector.style.width).toBe('420px');
+
+    // Drag left by 80px -> widens drawer from 420px to 500px
+    fireEvent.mouseDown(handle, { clientX: 600 });
+    fireEvent.mouseMove(window, { clientX: 520 });
+    fireEvent.mouseUp(window);
+    expect(inspector.style.width).toBe('500px');
+
+    // Keyboard ArrowLeft widens by 24px -> 524px
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+    expect(inspector.style.width).toBe('524px');
+
+    // Double-click resets to default 420px
+    fireEvent.doubleClick(handle);
+    expect(inspector.style.width).toBe('420px');
+  });
+
+  it('toggles Web access ON in Mock mode, displays WebActivityBlock sources, and excludes webActivity from buildPrompt', async () => {
+    render(<App />);
+
+    // Switch to Mock mode
+    fireEvent.click(screen.getByRole('button', { name: /Mock/i }));
+
+    // Enable Web toggle pill in main composer
+    const webToggle = screen.getByRole('button', { name: /^Web$/i });
+    expect(webToggle).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(webToggle);
+    expect(screen.getByRole('button', { name: /^Web: On$/i })).toHaveAttribute('aria-pressed', 'true');
+
+    // Submit a question with Web enabled
+    const composer = screen.getByPlaceholderText(/Continue the main conversation/i);
+    fireEvent.change(composer, { target: { value: 'Check latest RadixAttention details' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/i }));
+
+    // Wait for streaming to finish and WebActivityBlock summary to render
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Web · 1 search · 1 page/i)).toBeInTheDocument();
+        expect(screen.queryByText(/Streaming…/i)).not.toBeInTheDocument();
+      },
+      { timeout: 6000 },
+    );
+
+    // Expand WebActivityBlock and verify clickable source links appear
+    fireEvent.click(screen.getByText(/Web · 1 search · 1 page/i));
+    expect(screen.getAllByText(/lmsys\.org/i).length).toBeGreaterThanOrEqual(1);
+
+    // Open Tree Inspector and verify webActivity is excluded from buildPrompt
+    fireEvent.click(screen.getByRole('button', { name: /Tree Inspector/i }));
+    expect(screen.getByText(/webActivity excluded/i)).toBeInTheDocument();
+  }, 10000);
 });

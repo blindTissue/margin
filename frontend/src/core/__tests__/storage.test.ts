@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { createDemoConversationTree, MockPrefixCache } from '../mockEngine';
 import {
   DEFAULT_SETTINGS,
+  INSPECTOR_DEFAULT_WIDTH,
+  INSPECTOR_MAX_WIDTH,
+  INSPECTOR_MIN_WIDTH,
+  clampInspectorWidth,
   loadSettingsFromStorage,
   parseImportedConversation,
   saveSettingsToStorage,
@@ -28,13 +32,19 @@ describe('ConversationTree JSON Export & Import Validation', () => {
     ).toThrow(/rootId/);
   });
 
-  it('persists and validates theme preference in AppSettings', () => {
+  it('persists and clamps theme preference and inspectorWidth in AppSettings', () => {
     window.localStorage.clear();
     expect(loadSettingsFromStorage().theme).toBe('system');
+    expect(loadSettingsFromStorage().inspectorWidth).toBe(INSPECTOR_DEFAULT_WIDTH);
 
-    saveSettingsToStorage({ ...DEFAULT_SETTINGS, theme: 'dark', mockMode: true });
+    saveSettingsToStorage({ ...DEFAULT_SETTINGS, theme: 'dark', mockMode: true, inspectorWidth: 560 });
     const loaded = loadSettingsFromStorage();
     expect(loaded.theme).toBe('dark');
     expect(loaded.mockMode).toBe(true);
+    expect(loaded.inspectorWidth).toBe(560);
+
+    expect(clampInspectorWidth(100, 1440)).toBe(INSPECTOR_MIN_WIDTH);
+    expect(clampInspectorWidth(1200, 1440)).toBe(INSPECTOR_MAX_WIDTH);
+    expect(clampInspectorWidth(700, 1000)).toBe(600);
   });
 });

@@ -10,6 +10,7 @@ import type {
   TextAnchor,
   TreeNode,
   TurnTelemetry,
+  WebActivityEvent,
 } from './types';
 
 export const DEFAULT_SYSTEM_PROMPT =
@@ -44,6 +45,18 @@ function freezeNode(node: TreeNode): TreeNode {
       Object.freeze(img);
     }
     Object.freeze(node.images);
+  }
+  if (node.webActivity) {
+    for (const ev of node.webActivity) {
+      if (ev.results) {
+        for (const src of ev.results) {
+          Object.freeze(src);
+        }
+        Object.freeze(ev.results);
+      }
+      Object.freeze(ev);
+    }
+    Object.freeze(node.webActivity);
   }
   if (node.telemetry) {
     Object.freeze(node.telemetry);
@@ -302,7 +315,7 @@ export function startAssistantTurn(
 export function updateStreamingAssistantNode(
   tree: ConversationTree,
   nodeId: NodeId,
-  patch: { contentDelta?: string; reasoningDelta?: string },
+  patch: { contentDelta?: string; reasoningDelta?: string; webEvent?: WebActivityEvent },
   now: number = Date.now(),
 ): ConversationTree {
   const existing = tree.nodes[nodeId];
@@ -315,10 +328,24 @@ export function updateStreamingAssistantNode(
     );
   }
 
+  let nextWebActivity = existing.webActivity;
+  if (patch.webEvent) {
+    const incoming = patch.webEvent;
+    const prevList = existing.webActivity ? [...existing.webActivity] : [];
+    const idx = prevList.findIndex((item) => item.id === incoming.id);
+    if (idx >= 0) {
+      prevList[idx] = { ...prevList[idx], ...incoming };
+    } else {
+      prevList.push(incoming);
+    }
+    nextWebActivity = prevList;
+  }
+
   const updatedNode: TreeNode = {
     ...existing,
     content: existing.content + (patch.contentDelta ?? ''),
     reasoningContent: (existing.reasoningContent ?? '') + (patch.reasoningDelta ?? ''),
+    webActivity: nextWebActivity,
   };
 
   return {
@@ -354,10 +381,20 @@ export function finalizeAssistantNode(
   const finalContent =
     existing.content || (options.status === 'error' ? options.errorFallbackContent ?? '' : '');
 
+  const finalWebActivity =
+    existing.webActivity && existing.webActivity.length > 0
+      ? existing.webActivity.map((ev) =>
+          ev.status === 'running'
+            ? { ...ev, status: 'error' as const, error: ev.error ?? 'Stopped before completion' }
+            : ev,
+        )
+      : undefined;
+
   const finalized = freezeNode({
     ...existing,
     content: finalContent,
     reasoningContent: existing.reasoningContent || undefined,
+    webActivity: finalWebActivity,
     status: options.status,
     telemetry: options.telemetry,
   });

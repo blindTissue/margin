@@ -6,11 +6,24 @@ export const SETTINGS_STORAGE_KEY = 'margin_chat_settings_v1';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 
+export const INSPECTOR_MIN_WIDTH = 260;
+export const INSPECTOR_MAX_WIDTH = 760;
+export const INSPECTOR_DEFAULT_WIDTH = 420;
+
+export function clampInspectorWidth(width: number, viewportWidth?: number): number {
+  const maxByViewport =
+    viewportWidth && viewportWidth > 0 ? Math.floor(viewportWidth * 0.6) : INSPECTOR_MAX_WIDTH;
+  const effectiveMax = Math.max(INSPECTOR_MIN_WIDTH, Math.min(INSPECTOR_MAX_WIDTH, maxByViewport));
+  if (!Number.isFinite(width)) return INSPECTOR_DEFAULT_WIDTH;
+  return Math.round(Math.max(INSPECTOR_MIN_WIDTH, Math.min(effectiveMax, width)));
+}
+
 export interface AppSettings {
   upstreamBaseUrl: string;
   modelOverride: string;
   mockMode: boolean;
   theme: ThemePreference;
+  inspectorWidth: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -18,6 +31,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   modelOverride: '',
   mockMode: false,
   theme: 'system',
+  inspectorWidth: INSPECTOR_DEFAULT_WIDTH,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -72,6 +86,18 @@ export function validateConversationTree(raw: unknown): ConversationTree {
         Object.freeze(img);
       }
       Object.freeze(rawNode.images);
+    }
+    if (Array.isArray(rawNode.webActivity)) {
+      for (const ev of rawNode.webActivity) {
+        if (Array.isArray(ev.results)) {
+          for (const src of ev.results) {
+            Object.freeze(src);
+          }
+          Object.freeze(ev.results);
+        }
+        Object.freeze(ev);
+      }
+      Object.freeze(rawNode.webActivity);
     }
 
     nodes[nodeId] = Object.freeze({
@@ -189,6 +215,10 @@ export function loadSettingsFromStorage(): AppSettings {
       parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system'
         ? parsed.theme
         : DEFAULT_SETTINGS.theme;
+    const inspectorWidth =
+      typeof parsed.inspectorWidth === 'number'
+        ? clampInspectorWidth(parsed.inspectorWidth)
+        : DEFAULT_SETTINGS.inspectorWidth;
     return {
       upstreamBaseUrl:
         typeof parsed.upstreamBaseUrl === 'string' && parsed.upstreamBaseUrl.trim()
@@ -197,6 +227,7 @@ export function loadSettingsFromStorage(): AppSettings {
       modelOverride: typeof parsed.modelOverride === 'string' ? parsed.modelOverride : '',
       mockMode: typeof parsed.mockMode === 'boolean' ? parsed.mockMode : DEFAULT_SETTINGS.mockMode,
       theme,
+      inspectorWidth,
     };
   } catch {
     return DEFAULT_SETTINGS;

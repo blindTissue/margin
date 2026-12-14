@@ -19,6 +19,9 @@ def prepare_chat_payload(
     - Maps `reasoning_effort: "off"` cleanly without breaking KV prefix caching.
     """
     payload = dict(body)
+    # Strip margin-chat client-only agent control flags before forwarding to SGLang
+    payload.pop("web_search", None)
+    payload.pop("max_tool_rounds", None)
     stream = payload.get("stream", True)
     payload["stream"] = bool(stream)
 

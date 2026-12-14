@@ -1810,13 +1810,47 @@ body,
 
 /* Tree Inspector Drawer */
 .inspector-drawer {
+  position: relative;
   width: 420px;
+  min-width: 260px;
+  max-width: 760px;
   flex-shrink: 0;
   background: var(--bg-surface);
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+
+.inspector-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.inspector-resize-handle::after {
+  content: '';
+  width: 2px;
+  height: 100%;
+  background: transparent;
+  transition: background 0.14s ease;
+}
+
+.inspector-resize-handle:hover::after,
+.inspector-resize-handle:focus-visible::after,
+.inspector-resize-handle--active::after {
+  background: var(--accent);
+}
+
+.inspector-resize-handle:focus-visible {
+  outline: none;
 }
 
 .inspector-header {
@@ -2643,6 +2677,148 @@ body,
   background: rgba(20, 27, 38, 0.72);
 }
 
+/* Web Access Toggle Pill & Collapsible WebActivityBlock */
+.pill-btn--web-active {
+  background: var(--bg-answer-pill);
+  border-color: var(--accent-border);
+  color: var(--text-answer-pill);
+  font-weight: 600;
+}
+
+.web-activity-block {
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-thinking);
+  overflow: hidden;
+}
+
+.web-activity-block--compact {
+  margin-bottom: 7px;
+}
+
+.web-activity-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-answer-pill);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.web-activity-toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.web-activity-body {
+  padding: 8px 10px 10px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.web-activity-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.web-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.web-step-icon {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 2px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.web-step--error .web-step-icon {
+  color: var(--red-text);
+}
+
+.web-step-text {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.web-step-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.web-step-link:hover {
+  text-decoration: underline;
+}
+
+.web-step-meta {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.web-step-error {
+  color: var(--red-text);
+}
+
+.web-sources-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.web-source-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  text-decoration: none;
+}
+
+.web-source-chip:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.web-source-host {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.web-source-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Click-to-jump spotlight pulse from Tree Inspector */
 .jump-highlight {
   animation: jump-spotlight-pulse 1.5s ease-out;
@@ -2705,7 +2881,11 @@ body,
     top: 54px;
     right: 0;
     bottom: 0;
+    width: min(100vw, 420px) !important;
     z-index: 35;
     box-shadow: var(--shadow-md);
+  }
+  .inspector-resize-handle {
+    display: none;
   }
 }

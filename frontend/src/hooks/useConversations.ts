@@ -40,6 +40,7 @@ import type {
   ReasoningEffort,
   TextAnchor,
   TurnTelemetry,
+  WebActivityEvent,
 } from '../core/types';
 
 export interface MergePreviewResult {
@@ -124,6 +125,7 @@ export function useConversations(options: UseConversationsOptions) {
       assistantNodeId: NodeId;
       messages: ChatMessage[];
       reasoningEffort: ReasoningEffort;
+      webSearch?: boolean;
     }) => {
       const key = streamKeyFor(params.treeId, params.branchKey);
       // Enforce max 1 active stream per branch
@@ -135,7 +137,11 @@ export function useConversations(options: UseConversationsOptions) {
       controllersRef.current.set(key, controller);
       setStreamingKeys((prev) => ({ ...prev, [key]: params.assistantNodeId }));
 
-      const onDelta = (delta: { contentDelta?: string; reasoningDelta?: string }) => {
+      const onDelta = (delta: {
+        contentDelta?: string;
+        reasoningDelta?: string;
+        webEvent?: WebActivityEvent;
+      }) => {
         updateTreeById(params.treeId, (tree) => {
           const target = tree.nodes[params.assistantNodeId];
           if (!target || target.status !== 'streaming') return tree;
@@ -148,6 +154,7 @@ export function useConversations(options: UseConversationsOptions) {
           ? await streamMockCompletion({
               messages: params.messages,
               reasoningEffort: params.reasoningEffort,
+              webSearch: params.webSearch,
               signal: controller.signal,
               onDelta,
             })
@@ -155,6 +162,7 @@ export function useConversations(options: UseConversationsOptions) {
               messages: params.messages,
               model: activeModel,
               reasoningEffort: params.reasoningEffort,
+              webSearch: params.webSearch,
               upstreamBaseUrl,
               signal: controller.signal,
               onDelta,
@@ -191,7 +199,12 @@ export function useConversations(options: UseConversationsOptions) {
   );
 
   const sendMainMessage = useCallback(
-    async (text: string, reasoningEffort: ReasoningEffort, images?: ImageAttachment[]) => {
+    async (
+      text: string,
+      reasoningEffort: ReasoningEffort,
+      images?: ImageAttachment[],
+      webSearch?: boolean,
+    ) => {
       const trimmed = text.trim();
       const hasImages = Boolean(images && images.length > 0);
       if (!trimmed && !hasImages) return;
@@ -215,6 +228,7 @@ export function useConversations(options: UseConversationsOptions) {
         assistantNodeId: asstNode.id,
         messages,
         reasoningEffort,
+        webSearch,
       });
     },
     [getTreeById, runCompletionStream, updateTreeById],
@@ -227,6 +241,7 @@ export function useConversations(options: UseConversationsOptions) {
       question: string,
       reasoningEffort: ReasoningEffort,
       images?: ImageAttachment[],
+      webSearch?: boolean,
     ): Promise<BranchId | null> => {
       const trimmed = question.trim();
       const hasImages = Boolean(images && images.length > 0);
@@ -256,6 +271,7 @@ export function useConversations(options: UseConversationsOptions) {
         assistantNodeId: asstNode.id,
         messages,
         reasoningEffort,
+        webSearch,
       });
 
       return branch.id;
@@ -269,6 +285,7 @@ export function useConversations(options: UseConversationsOptions) {
       text: string,
       reasoningEffort: ReasoningEffort,
       images?: ImageAttachment[],
+      webSearch?: boolean,
     ) => {
       const trimmed = text.trim();
       const hasImages = Boolean(images && images.length > 0);
@@ -300,6 +317,7 @@ export function useConversations(options: UseConversationsOptions) {
         assistantNodeId: asstNode.id,
         messages,
         reasoningEffort,
+        webSearch,
       });
     },
     [getTreeById, runCompletionStream, updateTreeById],
@@ -438,6 +456,7 @@ export function useConversations(options: UseConversationsOptions) {
       text: string,
       reasoningEffort: ReasoningEffort,
       images?: ImageAttachment[],
+      webSearch?: boolean,
     ) => {
       const trimmed = text.trim();
       const hasImages = Boolean(images && images.length > 0);
@@ -468,13 +487,18 @@ export function useConversations(options: UseConversationsOptions) {
         assistantNodeId: asstNode.id,
         messages,
         reasoningEffort,
+        webSearch,
       });
     },
     [getTreeById, runCompletionStream, updateTreeById],
   );
 
   const regenerateAssistantMessage = useCallback(
-    async (targetAssistantNodeId: NodeId, reasoningEffort: ReasoningEffort) => {
+    async (
+      targetAssistantNodeId: NodeId,
+      reasoningEffort: ReasoningEffort,
+      webSearch?: boolean,
+    ) => {
       const tree = getTreeById(activeIdRef.current);
       if (!tree) return;
 
@@ -496,6 +520,7 @@ export function useConversations(options: UseConversationsOptions) {
         assistantNodeId: asstNode.id,
         messages,
         reasoningEffort,
+        webSearch,
       });
     },
     [getTreeById, runCompletionStream, updateTreeById],
@@ -507,6 +532,7 @@ export function useConversations(options: UseConversationsOptions) {
       text: string,
       reasoningEffort: ReasoningEffort,
       images?: ImageAttachment[],
+      webSearch?: boolean,
     ) => {
       const trimmed = text.trim();
       const hasImages = Boolean(images && images.length > 0);
@@ -537,6 +563,7 @@ export function useConversations(options: UseConversationsOptions) {
         assistantNodeId: asstNode.id,
         messages,
         reasoningEffort,
+        webSearch,
       });
     },
     [getTreeById, runCompletionStream, updateTreeById],
