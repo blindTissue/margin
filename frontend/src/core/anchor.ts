@@ -20,7 +20,15 @@ export function collectTextSegments(container: HTMLElement): {
   fullText: string;
 } {
   const doc = container.ownerDocument;
-  const walker = doc.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  const walker = doc.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (parent && parent.closest('[data-anchor-ignore="true"]')) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
   const segments: TextNodeSegment[] = [];
   let offset = 0;
   let current = walker.nextNode();
@@ -57,14 +65,33 @@ function getBoundaryOffset(
         return seg.start + Math.max(0, Math.min(boundaryOffset, seg.end - seg.start));
       }
     }
-    // Fall through to measureRange for empty/unindexed text nodes inside container
+    // Fall through to element-boundary measurement for empty/unindexed text nodes inside container
   }
 
-  // Element boundary (e.g., triple-click across block boundaries)
+  // Element boundary (e.g., triple-click across block boundaries): sum only indexed segments
+  // before the boundary so UI chrome marked [data-anchor-ignore="true"] never shifts offsets.
   if (!container.contains(boundaryNode)) {
     return null;
   }
   const doc = container.ownerDocument;
+  const boundaryRange = doc.createRange();
+  boundaryRange.setStart(boundaryNode, boundaryOffset);
+  boundaryRange.collapse(true);
+
+  if (typeof boundaryRange.comparePoint === 'function') {
+    let offset = 0;
+    for (const seg of segments) {
+      const len = seg.end - seg.start;
+      const endCmp = boundaryRange.comparePoint(seg.node, len);
+      if (endCmp <= 0) {
+        offset = seg.end;
+      } else {
+        break;
+      }
+    }
+    return offset;
+  }
+
   const measureRange = doc.createRange();
   measureRange.setStart(container, 0);
   measureRange.setEnd(boundaryNode, boundaryOffset);

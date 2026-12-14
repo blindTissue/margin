@@ -1,21 +1,29 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   FlaskConical,
+  Gauge,
   GitBranch,
   MessageSquareQuote,
+  Monitor,
+  Moon,
   PanelLeft,
+  Pencil,
   RefreshCw,
   Settings,
   Sparkles,
+  Sun,
   Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
-import type { AppSettings } from '../core/storage';
+import type { AppSettings, ThemePreference } from '../core/storage';
+import type { ConversationCacheStats } from '../core/tree';
 import type { SglangConnectionState } from '../hooks/useSglangConnection';
 
 interface HeaderBarProps {
   title: string;
+  onRenameTitle?: (title: string) => void;
+  cacheStats?: ConversationCacheStats;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   marginItemCount: number;
@@ -25,12 +33,24 @@ interface HeaderBarProps {
   onToggleInspector: () => void;
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onCycleTheme?: () => void;
   connection: SglangConnectionState;
   onLoadDemoThread: () => void;
 }
 
+function formatCompactTokens(tokens: number): string {
+  if (tokens >= 1000) {
+    return `${(tokens / 1000).toFixed(1)}k`;
+  }
+  return String(tokens);
+}
+
+const THEME_CYCLE: ThemePreference[] = ['system', 'light', 'dark'];
+
 export function HeaderBar({
   title,
+  onRenameTitle,
+  cacheStats,
   sidebarOpen,
   onToggleSidebar,
   marginItemCount,
@@ -40,10 +60,49 @@ export function HeaderBar({
   onToggleInspector,
   settings,
   onUpdateSettings,
+  onCycleTheme,
   connection,
   onLoadDemoThread,
 }: HeaderBarProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(title);
+
+  useEffect(() => {
+    setTitleDraft(title);
+    setEditingTitle(false);
+  }, [title]);
+
+  const commitTitle = () => {
+    const trimmed = titleDraft.trim();
+    if (trimmed && trimmed !== title) {
+      onRenameTitle?.(trimmed);
+    } else {
+      setTitleDraft(title);
+    }
+    setEditingTitle(false);
+  };
+
+  const nextTheme = (): ThemePreference => {
+    const idx = THEME_CYCLE.indexOf(settings.theme);
+    return THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
+  };
+
+  const themeLabel =
+    settings.theme === 'dark' ? 'Dark' : settings.theme === 'light' ? 'Light' : 'Auto';
+
+  const kvPct =
+    cacheStats?.overallCacheHitRate != null
+      ? Math.round(cacheStats.overallCacheHitRate * 100)
+      : null;
+  const kvTone =
+    cacheStats?.overallCacheHitRate == null
+      ? 'low'
+      : cacheStats.overallCacheHitRate >= 0.65
+        ? 'high'
+        : cacheStats.overallCacheHitRate >= 0.2
+          ? 'mid'
+          : 'low';
 
   return (
     <header className="header-bar">
@@ -64,12 +123,72 @@ export function HeaderBar({
         </div>
 
         <span className="header-divider" />
-        <h1 className="header-title" title={title}>
-          {title}
-        </h1>
+        {editingTitle && onRenameTitle ? (
+          <input
+            type="text"
+            className="header-title-input"
+            value={titleDraft}
+            autoFocus
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={commitTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitTitle();
+              } else if (e.key === 'Escape') {
+                setTitleDraft(title);
+                setEditingTitle(false);
+              }
+            }}
+            aria-label="Conversation title"
+          />
+        ) : (
+          <div className="header-title-wrap">
+            <h1
+              className="header-title"
+              title={onRenameTitle ? `${title} (click to rename)` : title}
+              onDoubleClick={() => {
+                if (onRenameTitle) {
+                  setTitleDraft(title);
+                  setEditingTitle(true);
+                }
+              }}
+            >
+              {title}
+            </h1>
+            {onRenameTitle && (
+              <button
+                type="button"
+                className="icon-btn icon-btn--sm header-rename-btn"
+                onClick={() => {
+                  setTitleDraft(title);
+                  setEditingTitle(true);
+                }}
+                title="Rename conversation"
+                aria-label="Rename conversation"
+              >
+                <Pencil size={12} />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="header-right">
+        {cacheStats && cacheStats.measuredTurns > 0 && kvPct != null && (
+          <button
+            type="button"
+            className={`kv-summary-pill kv-summary-pill--${kvTone}`}
+            onClick={onToggleInspector}
+            title={`Conversation KV-prefix reuse: ${cacheStats.totalCachedTokens.toLocaleString()} / ${cacheStats.totalPromptTokens.toLocaleString()} prompt tokens cached across ${cacheStats.measuredTurns} ${cacheStats.measuredTurns === 1 ? 'turn' : 'turns'}${cacheStats.avgTtftMs != null ? ` · avg ${cacheStats.avgTtftMs}ms TTFT` : ''}. Click to open Tree Inspector.`}
+          >
+            <Gauge size={12} />
+            <span>
+              KV {kvPct}% · {formatCompactTokens(cacheStats.totalCachedTokens)} saved
+            </span>
+          </button>
+        )}
+
         <div className="mode-toggle" role="group" aria-label="Execution mode">
           <button
             type="button"
@@ -218,6 +337,22 @@ export function HeaderBar({
         >
           <GitBranch size={13} />
           <span>Tree Inspector</span>
+        </button>
+
+        <button
+          type="button"
+          className="icon-btn theme-toggle-btn"
+          onClick={() => (onCycleTheme ? onCycleTheme() : onUpdateSettings({ theme: nextTheme() }))}
+          title={`Theme: ${themeLabel} (click to switch between Auto, Light, and Dark)`}
+          aria-label={`Switch theme (current: ${themeLabel})`}
+        >
+          {settings.theme === 'dark' ? (
+            <Moon size={15} />
+          ) : settings.theme === 'light' ? (
+            <Sun size={15} />
+          ) : (
+            <Monitor size={15} />
+          )}
         </button>
       </div>
     </header>

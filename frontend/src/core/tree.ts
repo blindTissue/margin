@@ -746,6 +746,276 @@ export function getForkContinuationChildren(
   return { children, activeChildId };
 }
 
+export function renameConversation(
+  tree: ConversationTree,
+  title: string,
+  now: number = Date.now(),
+): ConversationTree {
+  const clean = title.replace(/\s+/g, ' ').trim();
+  if (!clean || clean === tree.title) return tree;
+  return {
+    ...tree,
+    title: clean.slice(0, 80),
+    updatedAt: now,
+  };
+}
+
+export interface ConversationCacheStats {
+  measuredTurns: number;
+  totalPromptTokens: number;
+  totalCachedTokens: number;
+  overallCacheHitRate: number | null;
+  avgTtftMs: number | null;
+}
+
+export function computeConversationCacheStats(tree: ConversationTree): ConversationCacheStats {
+  let measuredTurns = 0;
+  let totalPromptTokens = 0;
+  let totalCachedTokens = 0;
+  let ttftSum = 0;
+  let ttftCount = 0;
+
+  const collectTelemetry = (t?: TurnTelemetry) => {
+    if (!t) return;
+    if (t.promptTokens != null && t.promptTokens > 0 && t.cachedTokens != null) {
+      measuredTurns += 1;
+      totalPromptTokens += t.promptTokens;
+      totalCachedTokens += t.cachedTokens;
+    }
+    if (t.ttftMs != null) {
+      ttftSum += t.ttftMs;
+      ttftCount += 1;
+    }
+  };
+
+  for (const node of Object.values(tree.nodes)) {
+    if (node.role === 'assistant' && node.status !== 'streaming') {
+      collectTelemetry(node.telemetry);
+    }
+    if (node.kind === 'merge' && node.mergeMeta?.condenseTelemetry) {
+      collectTelemetry(node.mergeMeta.condenseTelemetry);
+    }
+  }
+
+  return {
+    measuredTurns,
+    totalPromptTokens,
+    totalCachedTokens,
+    overallCacheHitRate:
+      totalPromptTokens > 0 ? Math.max(0, Math.min(1, totalCachedTokens / totalPromptTokens)) : null,
+    avgTtftMs: ttftCount > 0 ? Math.round(ttftSum / ttftCount) : null,
+  };
+}
+
+/**
+ * Non-destructive Edit & Fork of a user turn U_k on the active main path.
+ * Creates a brand-new immutable sibling user node under U_k.parentId while preserving
+ * the entire previous continuation in lastLeafByChild[targetUserNodeId].
+ * Zero mutations to any existing TreeNode; [Root .. U_k.parentId] stays byte-identical.
+ */
+export function forkUserTurn(
+  tree: ConversationTree,
+  targetUserNodeId: NodeId,
+  content: string,
+  now: number = Date.now(),
+  images?: ImageAttachment[],
+): { tree: ConversationTree; node: TreeNode; forkParentId: NodeId } {
+  const target = tree.nodes[targetUserNodeId];
+  if (!target) {
+    throw new Error(`User node ${targetUserNodeId} not found`);
+  }
+  if (target.role !== 'user' || target.kind !== 'message') {
+    throw new Error('Only regular user message turns can be edited and forked');
+  }
+  if (!target.parentId) {
+    throw new Error('Cannot fork a node without a parent');
+  }
+
+  const mainPath = getMainPath(tree);
+  if (!mainPath.some((n) => n.id === targetUserNodeId)) {
+    throw new Error('Can only edit and fork user turns on the active main path');
+  }
+
+  const cleanImages = images && images.length > 0 ? images.map((img) => ({ ...img })) : undefined;
+  const trimmed = content.trim();
+  const node = freezeNode({
+    id: createId('msg'),
+    parentId: target.parentId,
+    role: 'user',
+    kind: 'message',
+    content: trimmed,
+    images: cleanImages,
+    status: 'final',
+    createdAt: now,
+  });
+
+  const nextLastLeafByChild: Record<NodeId, NodeId> = {
+    ...tree.lastLeafByChild,
+    [targetUserNodeId]: tree.mainLeafId,
+    [node.id]: node.id,
+  };
+
+  const draftTree: ConversationTree = {
+    ...tree,
+    updatedAt: now,
+    mainLeafId: node.id,
+    nodes: {
+      ...tree.nodes,
+      [node.id]: node,
+    },
+    lastLeafByChild: nextLastLeafByChild,
+  };
+
+  return {
+    node,
+    forkParentId: target.parentId,
+    tree: {
+      ...draftTree,
+      lastLeafByChild: updateMainLastLeafMap(draftTree, node.id),
+    },
+  };
+}
+
+/**
+ * Non-destructive Regenerate of an assistant reply R_k on the active main path.
+ * Creates a brand-new sibling streaming assistant node under R_k.parentId (U_k),
+ * preserving R_k and any downstream turns in lastLeafByChild[targetAssistantNodeId].
+ * Prompt [Root .. U_k] is 100% byte-identical for near-100% KV-prefix cache reuse.
+ */
+export function regenerateAssistantTurn(
+  tree: ConversationTree,
+  targetAssistantNodeId: NodeId,
+  now: number = Date.now(),
+): { tree: ConversationTree; node: TreeNode; promptParentId: NodeId } {
+  const target = tree.nodes[targetAssistantNodeId];
+  if (!target) {
+    throw new Error(`Assistant node ${targetAssistantNodeId} not found`);
+  }
+  if (target.role !== 'assistant') {
+    throw new Error('Only assistant turns can be regenerated');
+  }
+  if (target.status === 'streaming') {
+    throw new Error('Cannot regenerate an assistant turn while it is still streaming');
+  }
+  if (!target.parentId) {
+    throw new Error('Cannot regenerate a node without a parent');
+  }
+
+  const mainPath = getMainPath(tree);
+  if (!mainPath.some((n) => n.id === targetAssistantNodeId)) {
+    throw new Error('Can only regenerate assistant turns on the active main path');
+  }
+
+  const node: TreeNode = {
+    id: createId('asst'),
+    parentId: target.parentId,
+    role: 'assistant',
+    kind: 'message',
+    content: '',
+    reasoningContent: '',
+    status: 'streaming',
+    createdAt: now,
+  };
+
+  const nextLastLeafByChild: Record<NodeId, NodeId> = {
+    ...tree.lastLeafByChild,
+    [targetAssistantNodeId]: tree.mainLeafId,
+    [node.id]: node.id,
+  };
+
+  const draftTree: ConversationTree = {
+    ...tree,
+    updatedAt: now,
+    mainLeafId: node.id,
+    nodes: {
+      ...tree.nodes,
+      [node.id]: node,
+    },
+    lastLeafByChild: nextLastLeafByChild,
+  };
+
+  return {
+    node,
+    promptParentId: target.parentId,
+    tree: {
+      ...draftTree,
+      lastLeafByChild: updateMainLastLeafMap(draftTree, node.id),
+    },
+  };
+}
+
+/**
+ * Non-destructive Branch-from-Here off any finalized assistant reply R_k on the active main path.
+ * Appends a new user turn directly under R_k while saving any existing continuation after R_k
+ * in lastLeafByChild so both paths remain switchable in O(1).
+ */
+export function forkFromAssistantTurn(
+  tree: ConversationTree,
+  anchorAssistantNodeId: NodeId,
+  content: string,
+  now: number = Date.now(),
+  images?: ImageAttachment[],
+): { tree: ConversationTree; node: TreeNode } {
+  const anchor = tree.nodes[anchorAssistantNodeId];
+  if (!anchor) {
+    throw new Error(`Assistant node ${anchorAssistantNodeId} not found`);
+  }
+  if (anchor.role !== 'assistant') {
+    throw new Error('Can only branch a new continuation from an assistant reply');
+  }
+  if (anchor.status !== 'final' && anchor.status !== 'stopped') {
+    throw new Error('Cannot branch from an assistant message that is not finalized');
+  }
+
+  const mainPath = getMainPath(tree);
+  const anchorIdx = mainPath.findIndex((n) => n.id === anchorAssistantNodeId);
+  if (anchorIdx < 0) {
+    throw new Error('Can only branch from an assistant reply on the active main path');
+  }
+
+  const cleanImages = images && images.length > 0 ? images.map((img) => ({ ...img })) : undefined;
+  const trimmed = content.trim();
+  const node = freezeNode({
+    id: createId('msg'),
+    parentId: anchorAssistantNodeId,
+    role: 'user',
+    kind: 'message',
+    content: trimmed,
+    images: cleanImages,
+    status: 'final',
+    createdAt: now,
+  });
+
+  const nextLastLeafByChild: Record<NodeId, NodeId> = {
+    ...tree.lastLeafByChild,
+    [node.id]: node.id,
+  };
+
+  if (anchorIdx < mainPath.length - 1) {
+    const oldNextChildId = mainPath[anchorIdx + 1].id;
+    nextLastLeafByChild[oldNextChildId] = tree.mainLeafId;
+  }
+
+  const draftTree: ConversationTree = {
+    ...tree,
+    updatedAt: now,
+    mainLeafId: node.id,
+    nodes: {
+      ...tree.nodes,
+      [node.id]: node,
+    },
+    lastLeafByChild: nextLastLeafByChild,
+  };
+
+  return {
+    node,
+    tree: {
+      ...draftTree,
+      lastLeafByChild: updateMainLastLeafMap(draftTree, node.id),
+    },
+  };
+}
+
 export function getChildrenMap(tree: ConversationTree): Record<NodeId, TreeNode[]> {
   const map: Record<NodeId, TreeNode[]> = {};
   for (const node of Object.values(tree.nodes)) {

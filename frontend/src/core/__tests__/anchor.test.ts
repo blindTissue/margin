@@ -76,4 +76,35 @@ describe('W3C TextAnchor Capture & Non-Mutating Range Re-Anchoring', () => {
 
     container.remove();
   });
+
+  it('ignores UI chrome inside [data-anchor-ignore="true"] so code block headers never shift anchor offsets', () => {
+    const container = document.createElement('div');
+    container.innerHTML =
+      '<p>Before code block.</p>' +
+      '<div class="code-block-shell">' +
+      '<div class="code-block-header" data-anchor-ignore="true"><span>ts</span><button>Copy</button></div>' +
+      '<pre><code>const x = 42;</code></pre>' +
+      '</div>' +
+      '<p>After code block target phrase.</p>';
+    document.body.appendChild(container);
+
+    const { segments, fullText } = collectTextSegments(container);
+    expect(fullText).toBe('Before code block.const x = 42;After code block target phrase.');
+    expect(fullText).not.toContain('Copy');
+
+    const afterText = segments.find((s) => s.node.nodeValue?.includes('target phrase'))!.node;
+    const idx = afterText.nodeValue!.indexOf('target phrase');
+    const range = document.createRange();
+    range.setStart(afterText, idx);
+    range.setEnd(afterText, idx + 'target phrase'.length);
+
+    const anchor = captureTextAnchor(container, range)!;
+    expect(anchor.quote).toBe('target phrase');
+    expect(fullText.slice(anchor.textStart, anchor.textEnd)).toBe('target phrase');
+
+    const resolved = resolveAnchorToRange(container, anchor)!;
+    expect(resolved.toString()).toBe('target phrase');
+
+    container.remove();
+  });
 });

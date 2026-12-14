@@ -458,4 +458,150 @@ describe('margin-chat Mock Mode End-to-End UI Flow', () => {
     expect(onSubmitDraft.mock.calls[0][0]).toBe('draft_stream');
     expect(onSubmitDraft.mock.calls[0][3]).toBe('Follow-up written mid-stream');
   });
+
+  it('supports zero-invalidation Regenerate, Edit & Fork, and Branch-from-Here with lossless O(1) switching', async () => {
+    render(<App />);
+
+    // Load Demo Thread in Mock mode
+    fireEvent.click(screen.getByRole('button', { name: /Mock/i }));
+    fireEvent.click(screen.getAllByRole('button', { name: /Load Demo Thread/i })[0]);
+
+    expect(await screen.findByRole('heading', { level: 3 })).toBeInTheDocument();
+
+    // 1. Regenerate R_1 -> spawns Version 2 / 2 while keeping Version 1 intact
+    fireEvent.click(screen.getByRole('button', { name: /^Regenerate$/i }));
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Version 2 \/ 2/i)).toBeInTheDocument();
+        expect(screen.getByText(/Exploring:/i)).toBeInTheDocument();
+        expect(screen.queryByText(/Streaming…/i)).not.toBeInTheDocument();
+      },
+      { timeout: 6000 },
+    );
+
+    // Switch back to Version 1 / 2 -> restores original R_1 and its anchored margin comment
+    fireEvent.click(screen.getByRole('button', { name: /Previous version/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Version 1 \/ 2/i)).toBeInTheDocument();
+      expect(screen.getByText(/immutable prefix tree/i)).toBeInTheDocument();
+    });
+
+    // 2. Branch from R_1 -> add follow-up continuation, then branch a second continuation off R_1
+    fireEvent.click(screen.getByRole('button', { name: /^Branch$/i }));
+    const branchInput1 = screen.getByLabelText(/New branch follow-up/i);
+    fireEvent.change(branchInput1, { target: { value: 'Follow-up path Alpha' } });
+    fireEvent.click(screen.getByRole('button', { name: /Branch & Send/i }));
+    await waitFor(
+      () => {
+        expect(screen.getAllByText(/Follow-up path Alpha/i).length).toBeGreaterThanOrEqual(1);
+        expect(screen.queryByText(/Streaming…/i)).not.toBeInTheDocument();
+      },
+      { timeout: 6000 },
+    );
+
+    const branchButtons = screen.getAllByRole('button', { name: /^Branch$/i });
+    fireEvent.click(branchButtons[0]);
+    const branchInput2 = screen.getByLabelText(/New branch follow-up/i);
+    fireEvent.change(branchInput2, { target: { value: 'Follow-up path Beta' } });
+    fireEvent.click(screen.getByRole('button', { name: /Branch & Send/i }));
+    await waitFor(
+      () => {
+        expect(screen.getAllByText(/Follow-up path Beta/i).length).toBeGreaterThanOrEqual(1);
+        expect(screen.getByText(/Branch 2 \/ 2/i)).toBeInTheDocument();
+        expect(screen.queryByText(/Streaming…/i)).not.toBeInTheDocument();
+      },
+      { timeout: 6000 },
+    );
+
+    // Switch back to Alpha branch via Previous branch stepper
+    fireEvent.click(screen.getByRole('button', { name: /Previous branch/i }));
+    await waitFor(() => {
+      expect(screen.getAllByText(/Follow-up path Alpha/i).length).toBeGreaterThanOrEqual(1);
+    });
+
+    // 3. Edit & Fork U_1 -> creates root-level Branch 2 / 2 without mutating original U_1
+    const editButtons = screen.getAllByRole('button', { name: /Edit & Fork/i });
+    fireEvent.click(editButtons[0]);
+    const editBox = screen.getByLabelText(/Edit and fork prompt/i);
+    fireEvent.change(editBox, { target: { value: 'Compare FP8 and BF16 KV cache' } });
+    fireEvent.click(screen.getByRole('button', { name: /Fork & Send/i }));
+
+    await waitFor(
+      () => {
+        expect(screen.getAllByText(/Compare FP8 and BF16 KV cache/i).length).toBeGreaterThanOrEqual(1);
+        expect(screen.getByText(/Edited prompt branches/i)).toBeInTheDocument();
+        expect(screen.queryByText(/Streaming…/i)).not.toBeInTheDocument();
+      },
+      { timeout: 6000 },
+    );
+
+    // Switch back to original root prompt -> original R_1 & Alpha continuation restored!
+    fireEvent.click(screen.getByRole('button', { name: /Previous branch/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/immutable prefix tree/i)).toBeInTheDocument();
+      expect(screen.getAllByText(/Follow-up path Alpha/i).length).toBeGreaterThanOrEqual(1);
+    });
+  }, 15000);
+
+  it('provides dark/light theme toggle, KV summary pill, code block copy header, margin rail filter/bulk collapse, and sidebar search/rename', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(<App />);
+
+    // Cycle theme Auto -> Light -> Dark
+    const themeBtn = screen.getByRole('button', { name: /Switch theme/i });
+    fireEvent.click(themeBtn);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    fireEvent.click(screen.getByRole('button', { name: /Switch theme/i }));
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+
+    // Load Demo Thread in Mock mode
+    fireEvent.click(screen.getByRole('button', { name: /Mock/i }));
+    fireEvent.click(screen.getAllByRole('button', { name: /Load Demo Thread/i })[0]);
+    expect(await screen.findByRole('heading', { level: 3 })).toBeInTheDocument();
+
+    // Header KV-cache summary pill displays saved tokens and opens Tree Inspector on click
+    const kvPill = screen.getByRole('button', { name: /KV \d+% · .* saved/i });
+    expect(kvPill).toBeInTheDocument();
+    fireEvent.click(kvPill);
+    expect(screen.getByText(/Prefix Tree & Prompt Inspector/i)).toBeInTheDocument();
+
+    // Code block renders language header ("ts") and copies raw code without breaking highlights
+    const copyCodeBtn = screen.getByRole('button', { name: /Copy code block/i });
+    fireEvent.click(copyCodeBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining('buildPrompt(tree, sideBranch.leafId)'));
+    });
+
+    // Margin Rail bulk Collapse / Expand and status filters
+    const marginRail = screen.getByLabelText('Margin comments');
+    expect(within(marginRail).getByRole('tab', { name: /All \(1\)/i })).toBeInTheDocument();
+    fireEvent.click(within(marginRail).getByRole('button', { name: /Collapse all margin cards/i }));
+    expect(
+      within(marginRail).queryByText(/What happens in browsers without CSS\.highlights support\?/i),
+    ).not.toBeInTheDocument();
+    fireEvent.click(within(marginRail).getByRole('button', { name: /Expand all margin cards/i }));
+    expect(
+      within(marginRail).getByText(/What happens in browsers without CSS\.highlights support\?/i),
+    ).toBeInTheDocument();
+
+    // Rename conversation title in header
+    fireEvent.click(screen.getByRole('button', { name: /Rename conversation/i }));
+    const titleInput = screen.getByLabelText(/Conversation title/i);
+    fireEvent.change(titleInput, { target: { value: 'Prefix Cache Deep Dive' } });
+    fireEvent.keyDown(titleInput, { key: 'Enter' });
+    expect(screen.getByRole('heading', { level: 1, name: 'Prefix Cache Deep Dive' })).toBeInTheDocument();
+
+    // Open sidebar (defaults collapsed at jsdom's 1024px width) and search conversations
+    fireEvent.click(screen.getByRole('button', { name: /Toggle conversations sidebar/i }));
+    const searchInput = screen.getByLabelText(/Search conversations/i);
+    fireEvent.change(searchInput, { target: { value: 'Deep Dive' } });
+    const sidebar = screen.getByLabelText('Conversations');
+    expect(within(sidebar).getByText('Prefix Cache Deep Dive')).toBeInTheDocument();
+    expect(within(sidebar).queryByText('New Conversation')).not.toBeInTheDocument();
+  });
 });

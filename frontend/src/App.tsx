@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { X } from 'lucide-react';
 import { HeaderBar } from './components/HeaderBar';
 import { MainDocument, type SelectionPopoverState } from './components/MainDocument';
+import { MarginConnectorLayer, type ConnectorCurve } from './components/MarginConnectorLayer';
 import { MarginRail, type DraftCommentState } from './components/MarginRail';
 import { Sidebar } from './components/Sidebar';
 import { TreeInspectorDrawer } from './components/TreeInspectorDrawer';
@@ -11,7 +12,7 @@ import {
   saveSettingsToStorage,
   type AppSettings,
 } from './core/storage';
-import { createId, getMainPath } from './core/tree';
+import { computeConversationCacheStats, createId, getMainPath } from './core/tree';
 import type {
   BranchId,
   ImageAttachment,
@@ -40,13 +41,51 @@ export function App() {
 
   const workspaceGridRef = useRef<HTMLDivElement | null>(null);
   const mainDocumentRef = useRef<HTMLElement | null>(null);
-  const marginRailRef = useRef<HTMLElement | null>(null);
+  const marginRailRef = useRef<HTMLDivElement | null>(null);
   const nodeElementsRef = useRef<Map<NodeId, HTMLElement>>(new Map());
   const [anchorTops, setAnchorTops] = useState<Record<string, number>>({});
+  const [railCardTops, setRailCardTops] = useState<Record<string, number>>({});
+  const [connectors, setConnectors] = useState<ConnectorCurve[]>([]);
+
+  // Apply light / dark / system theme to <html data-theme="...">
+  useEffect(() => {
+    const applyTheme = () => {
+      const prefersDark =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const resolved =
+        settings.theme === 'system' ? (prefersDark ? 'dark' : 'light') : settings.theme;
+      document.documentElement.setAttribute('data-theme', resolved);
+    };
+    applyTheme();
+
+    if (
+      settings.theme !== 'system' ||
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return;
+    }
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => applyTheme();
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, [settings.theme]);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
+      saveSettingsToStorage(next);
+      return next;
+    });
+  }, []);
+
+  const cycleTheme = useCallback(() => {
+    setSettings((prev) => {
+      const order: AppSettings['theme'][] = ['system', 'light', 'dark'];
+      const nextTheme = order[(order.indexOf(prev.theme) + 1) % order.length];
+      const next = { ...prev, theme: nextTheme };
       saveSettingsToStorage(next);
       return next;
     });
@@ -65,6 +104,8 @@ export function App() {
   });
 
   const activeTree = conv.activeTree;
+
+  const cacheStats = useMemo(() => computeConversationCacheStats(activeTree), [activeTree]);
 
   // Reset transient UI selection when switching conversations
   useEffect(() => {
@@ -236,6 +277,117 @@ export function App() {
     measureAnchorTops,
   ]);
 
+  const handleComputedTopsChange = useCallback((tops: Record<string, number>) => {
+    setRailCardTops((prev) => {
+      const prevKeys = Object.keys(prev);
+      const nextKeys = Object.keys(tops);
+      if (prevKeys.length === nextKeys.length && nextKeys.every((k) => prev[k] === tops[k])) {
+        return prev;
+      }
+      return tops;
+    });
+  }, []);
+
+  // Measure SVG connector curves bridging the gutter between highlighted spans and margin cards
+  useLayoutEffect(() => {
+    if (!showMarginRail) {
+      setConnectors((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    const gridEl = workspaceGridRef.current;
+    const docEl = mainDocumentRef.current;
+    const railEl = marginRailRef.current;
+    if (!gridEl || !docEl || !railEl) return;
+
+    const gridRect = gridEl.getBoundingClientRect();
+    const docRect = docEl.getBoundingClientRect();
+    const railRect = railEl.getBoundingClientRect();
+
+    // Skip connectors on stacked mobile layout where rail sits below document
+    if (railRect.left <= docRect.right - 2) {
+      setConnectors((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+
+    const x1 = Math.round(docRect.right - gridRect.left);
+    const x2 = Math.round(railRect.left - gridRect.left);
+    const railOffsetY = railRect.top - gridRect.top;
+    const activeId = hoveredBranchId ?? focusedBranchId;
+
+    const nextConnectors: ConnectorCurve[] = [];
+
+    for (const branch of visibleBranches) {
+      if (!(branch.id in railCardTops)) continue;
+      const spanTop = anchorTops[branch.id] ?? anchorTops[branch.anchorNodeId];
+      if (spanTop == null) continue;
+      const isActive = branch.id === activeId;
+      // Show subtle connector for open cards and always show for the focused/hovered card
+      if (!isActive && branch.status !== 'open') continue;
+      const tone: ConnectorCurve['tone'] =
+        branch.status === 'resolved'
+          ? 'resolved'
+          : branch.status === 'merged'
+            ? 'merged'
+            : 'open';
+      nextConnectors.push({
+        id: branch.id,
+        x1,
+        y1: Math.round(railOffsetY + spanTop + 10),
+        x2,
+        y2: Math.round(railOffsetY + railCardTops[branch.id] + 22),
+        tone,
+        active: isActive,
+      });
+    }
+
+    for (const draft of visibleDrafts) {
+      if (!(draft.id in railCardTops)) continue;
+      const spanTop = anchorTops[draft.id] ?? draft.initialTop ?? anchorTops[draft.anchorNodeId];
+      if (spanTop == null) continue;
+      const isActive = draft.id === activeId;
+      nextConnectors.push({
+        id: draft.id,
+        x1,
+        y1: Math.round(railOffsetY + spanTop + 10),
+        x2,
+        y2: Math.round(railOffsetY + railCardTops[draft.id] + 22),
+        tone: 'draft',
+        active: isActive,
+      });
+    }
+
+    setConnectors((prev) => {
+      if (
+        prev.length === nextConnectors.length &&
+        prev.every((p, idx) => {
+          const n = nextConnectors[idx];
+          return (
+            p.id === n.id &&
+            p.x1 === n.x1 &&
+            p.y1 === n.y1 &&
+            p.x2 === n.x2 &&
+            p.y2 === n.y2 &&
+            p.tone === n.tone &&
+            p.active === n.active
+          );
+        })
+      ) {
+        return prev;
+      }
+      return nextConnectors;
+    });
+  }, [
+    showMarginRail,
+    visibleBranches,
+    visibleDrafts,
+    anchorTops,
+    railCardTops,
+    focusedBranchId,
+    hoveredBranchId,
+    sidebarOpen,
+    inspectorOpen,
+  ]);
+
   const handleFocusBranch = useCallback((branchId: BranchId) => {
     setMarginRailOpen(true);
     setFocusedBranchId(branchId);
@@ -312,6 +464,8 @@ export function App() {
     <div className="app-shell">
       <HeaderBar
         title={activeTree.title}
+        onRenameTitle={(nextTitle) => conv.renameChat(activeTree.id, nextTitle)}
+        cacheStats={cacheStats}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((p) => !p)}
         marginItemCount={marginItemCount}
@@ -321,6 +475,7 @@ export function App() {
         onToggleInspector={() => setInspectorOpen((p) => !p)}
         settings={settings}
         onUpdateSettings={updateSettings}
+        onCycleTheme={cycleTheme}
         connection={connection}
         onLoadDemoThread={handleLoadDemoThread}
       />
@@ -333,6 +488,7 @@ export function App() {
           onSelect={conv.setActiveId}
           onNewChat={conv.createNewChat}
           onDelete={conv.deleteChat}
+          onRename={conv.renameChat}
           onImportJson={conv.importChatFromJson}
         />
 
@@ -346,6 +502,7 @@ export function App() {
             className={`workspace-grid ${showMarginRail ? 'workspace-grid--with-margin' : 'workspace-grid--centered'}`}
             ref={workspaceGridRef}
           >
+            {showMarginRail && <MarginConnectorLayer connectors={connectors} />}
             <MainDocument
               tree={activeTree}
               visibleBranchesByNode={visibleBranchesByNode}
@@ -365,6 +522,9 @@ export function App() {
               onSendMain={conv.sendMainMessage}
               onStopMain={() => conv.stopStream('main')}
               onSwitchForkBranch={conv.switchForkBranch}
+              onEditAndForkUser={conv.editAndForkUserMessage}
+              onRegenerateAssistant={conv.regenerateAssistantMessage}
+              onBranchFromAssistant={conv.branchFromAssistantMessage}
               onLoadDemoThread={handleLoadDemoThread}
               registerNodeElement={registerNodeElement}
               documentRef={mainDocumentRef}
@@ -394,6 +554,7 @@ export function App() {
                 onCommitMerge={conv.commitMerge}
                 onPromote={conv.promoteBranch}
                 onPreviewImage={setLightboxImage}
+                onComputedTopsChange={handleComputedTopsChange}
               />
             )}
           </div>

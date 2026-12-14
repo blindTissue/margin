@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Clock, ImagePlus, MessageSquareQuote, Send, X } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Clock,
+  ImagePlus,
+  MessageSquareQuote,
+  Send,
+  X,
+} from 'lucide-react';
 import {
   MAX_IMAGES_PER_MESSAGE,
   extractImageFilesFromDataTransfer,
@@ -488,7 +498,7 @@ interface MarginRailProps {
   focusedBranchId: BranchId | null;
   hoveredBranchId: BranchId | null;
   mainReasoningEffort: ReasoningEffort;
-  railRef?: React.Ref<HTMLElement>;
+  railRef?: React.Ref<HTMLDivElement>;
   isBranchStreaming: (branchKey: 'main' | BranchId) => boolean;
   onSubmitDraft: (
     draftId: string,
@@ -519,7 +529,10 @@ interface MarginRailProps {
   }) => void;
   onPromote: (branchId: BranchId) => void;
   onPreviewImage?: (img: ImageAttachment) => void;
+  onComputedTopsChange?: (tops: Record<string, number>) => void;
 }
+
+type MarginStatusFilter = 'all' | 'open' | 'resolved' | 'merged';
 
 export function MarginRail({
   tree,
@@ -542,9 +555,34 @@ export function MarginRail({
   onCommitMerge,
   onPromote,
   onPreviewImage,
+  onComputedTopsChange,
 }: MarginRailProps) {
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const [cardHeights, setCardHeights] = useState<Record<string, number>>({});
+  const [statusFilter, setStatusFilter] = useState<MarginStatusFilter>('all');
+  const [collapseControl, setCollapseControl] = useState<{
+    version: number;
+    collapsed: boolean;
+  } | null>(null);
+
+  const openCount =
+    visibleBranches.filter((b) => b.status === 'open').length + draftComments.length;
+  const resolvedCount = visibleBranches.filter((b) => b.status === 'resolved').length;
+  const mergedCount = visibleBranches.filter((b) => b.status === 'merged').length;
+  const totalCount = visibleBranches.length + draftComments.length;
+
+  useEffect(() => {
+    if (statusFilter === 'resolved' && resolvedCount === 0) setStatusFilter('all');
+    if (statusFilter === 'merged' && mergedCount === 0) setStatusFilter('all');
+    if (statusFilter === 'open' && openCount === 0 && totalCount > 0) setStatusFilter('all');
+  }, [statusFilter, openCount, resolvedCount, mergedCount, totalCount]);
+
+  const filteredBranches = visibleBranches.filter((b) => {
+    if (statusFilter === 'all') return true;
+    return b.status === statusFilter;
+  });
+  const filteredDrafts =
+    statusFilter === 'all' || statusFilter === 'open' ? draftComments : [];
 
   const syncCardHeights = useCallback(() => {
     const next: Record<string, number> = {};
@@ -565,8 +603,9 @@ export function MarginRail({
   }, []);
 
   const itemsSignature = [
-    ...visibleBranches.map((b) => `${b.id}:${b.status}`),
-    ...draftComments.map((d) => d.id),
+    statusFilter,
+    ...filteredBranches.map((b) => `${b.id}:${b.status}`),
+    ...filteredDrafts.map((d) => d.id),
   ].join('|');
 
   useLayoutEffect(() => {
@@ -609,7 +648,7 @@ export function MarginRail({
       };
 
   const items: RailItem[] = [
-    ...visibleBranches.map((branch): RailItem => {
+    ...filteredBranches.map((branch): RailItem => {
       const opening = tree.nodes[branch.openingNodeId];
       return {
         kind: 'branch',
@@ -620,7 +659,7 @@ export function MarginRail({
         createdAt: opening?.createdAt ?? 0,
       };
     }),
-    ...draftComments.map(
+    ...filteredDrafts.map(
       (draft): RailItem => ({
         kind: 'draft',
         key: draft.id,
@@ -658,86 +697,175 @@ export function MarginRail({
     RAIL_CARD_GAP,
   );
 
-  return (
-    <aside
-      ref={railRef}
-      className="margin-rail"
-      aria-label="Margin comments"
-      style={items.length > 0 ? { minHeight: `${totalHeight}px` } : undefined}
-    >
-      {items.length === 0 ? (
-        <div className="margin-empty-hint">
-          <MessageSquareQuote size={20} />
-          <p className="margin-empty-title">Margin Comments</p>
-          <p className="margin-empty-desc">
-            Highlight any span inside a finalized assistant reply to spawn an isolated side thread
-            directly off <code>R_k</code> with full KV-prefix reuse.
-          </p>
-        </div>
-      ) : (
-        items.map((item) => {
-          const topPx = computedTops[item.key] ?? 0;
-          const style = { top: `${topPx}px` };
+  const computedTopsKey = Object.entries(computedTops)
+    .map(([k, v]) => `${k}:${v}`)
+    .join('|');
 
-          if (item.kind === 'draft') {
-            const anchorStatus = tree.nodes[item.draft.anchorNodeId]?.status ?? 'final';
+  useLayoutEffect(() => {
+    onComputedTopsChange?.(computedTops);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [computedTopsKey, onComputedTopsChange]);
+
+  const showToolbar = visibleBranches.length > 0;
+  const bulkCollapsed = collapseControl?.collapsed ?? false;
+
+  const toggleBulkCollapse = () => {
+    setCollapseControl((prev) => ({
+      version: (prev?.version ?? 0) + 1,
+      collapsed: !(prev?.collapsed ?? false),
+    }));
+  };
+
+  return (
+    <aside className="margin-rail-wrap" aria-label="Margin comments">
+      {showToolbar && (
+        <div className="margin-rail-toolbar">
+          <div className="margin-filter-group" role="tablist" aria-label="Filter margin notes">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === 'all'}
+              className={`margin-filter-btn ${statusFilter === 'all' ? 'margin-filter-btn--active' : ''}`}
+              onClick={() => setStatusFilter('all')}
+            >
+              All ({totalCount})
+            </button>
+            {openCount > 0 && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === 'open'}
+                className={`margin-filter-btn ${statusFilter === 'open' ? 'margin-filter-btn--active' : ''}`}
+                onClick={() => setStatusFilter('open')}
+              >
+                Open ({openCount})
+              </button>
+            )}
+            {resolvedCount > 0 && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === 'resolved'}
+                className={`margin-filter-btn ${statusFilter === 'resolved' ? 'margin-filter-btn--active' : ''}`}
+                onClick={() => setStatusFilter('resolved')}
+              >
+                Resolved ({resolvedCount})
+              </button>
+            )}
+            {mergedCount > 0 && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === 'merged'}
+                className={`margin-filter-btn ${statusFilter === 'merged' ? 'margin-filter-btn--active' : ''}`}
+                onClick={() => setStatusFilter('merged')}
+              >
+                Merged ({mergedCount})
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="margin-bulk-btn"
+            onClick={toggleBulkCollapse}
+            title={bulkCollapsed ? 'Expand all margin cards' : 'Collapse all margin cards'}
+            aria-label={bulkCollapsed ? 'Expand all margin cards' : 'Collapse all margin cards'}
+          >
+            {bulkCollapsed ? <ChevronsUpDown size={13} /> : <ChevronsDownUp size={13} />}
+            <span>{bulkCollapsed ? 'Expand' : 'Collapse'}</span>
+          </button>
+        </div>
+      )}
+
+      <div
+        ref={railRef}
+        className="margin-rail"
+        style={items.length > 0 ? { minHeight: `${totalHeight}px` } : undefined}
+      >
+        {items.length === 0 ? (
+          <div className="margin-empty-hint">
+            <MessageSquareQuote size={20} />
+            <p className="margin-empty-title">
+              {totalCount > 0 ? `No ${statusFilter} notes` : 'Margin Comments'}
+            </p>
+            <p className="margin-empty-desc">
+              {totalCount > 0 ? (
+                'Switch the filter above to view notes with other statuses.'
+              ) : (
+                <>
+                  Highlight any span inside a finalized assistant reply to spawn an isolated side
+                  thread directly off <code>R_k</code> with full KV-prefix reuse.
+                </>
+              )}
+            </p>
+          </div>
+        ) : (
+          items.map((item) => {
+            const topPx = computedTops[item.key] ?? 0;
+            const style = { top: `${topPx}px` };
+
+            if (item.kind === 'draft') {
+              const anchorStatus = tree.nodes[item.draft.anchorNodeId]?.status ?? 'final';
+              return (
+                <div
+                  key={item.draft.id}
+                  className="margin-rail-slot"
+                  style={style}
+                  ref={(el) => {
+                    if (el) cardRefs.current.set(item.draft.id, el);
+                    else cardRefs.current.delete(item.draft.id);
+                  }}
+                >
+                  <DraftCommentCard
+                    draft={item.draft}
+                    anchorStatus={anchorStatus}
+                    focused={focusedBranchId === item.draft.id}
+                    hovered={hoveredBranchId === item.draft.id}
+                    mainReasoningEffort={mainReasoningEffort}
+                    onFocus={onFocusBranch}
+                    onHover={onHoverBranch}
+                    onSubmit={onSubmitDraft}
+                    onCancel={onCancelDraft}
+                    onPreviewImage={onPreviewImage}
+                  />
+                </div>
+              );
+            }
+
             return (
               <div
-                key={item.draft.id}
+                key={item.branch.id}
                 className="margin-rail-slot"
                 style={style}
                 ref={(el) => {
-                  if (el) cardRefs.current.set(item.draft.id, el);
-                  else cardRefs.current.delete(item.draft.id);
+                  if (el) cardRefs.current.set(item.branch.id, el);
+                  else cardRefs.current.delete(item.branch.id);
                 }}
               >
-                <DraftCommentCard
-                  draft={item.draft}
-                  anchorStatus={anchorStatus}
-                  focused={focusedBranchId === item.draft.id}
-                  hovered={hoveredBranchId === item.draft.id}
+                <SideBranchCard
+                  tree={tree}
+                  branch={item.branch}
+                  focused={focusedBranchId === item.branch.id}
+                  hovered={hoveredBranchId === item.branch.id}
                   mainReasoningEffort={mainReasoningEffort}
+                  isStreaming={isBranchStreaming(item.branch.id)}
+                  collapseControl={collapseControl}
                   onFocus={onFocusBranch}
                   onHover={onHoverBranch}
-                  onSubmit={onSubmitDraft}
-                  onCancel={onCancelDraft}
+                  onSendFollowUp={onSendFollowUp}
+                  onStopStream={onStopStream}
+                  onToggleResolve={onToggleResolve}
+                  onPrepareMerge={onPrepareMerge}
+                  onCommitMerge={onCommitMerge}
+                  onPromote={onPromote}
                   onPreviewImage={onPreviewImage}
                 />
               </div>
             );
-          }
-
-          return (
-            <div
-              key={item.branch.id}
-              className="margin-rail-slot"
-              style={style}
-              ref={(el) => {
-                if (el) cardRefs.current.set(item.branch.id, el);
-                else cardRefs.current.delete(item.branch.id);
-              }}
-            >
-              <SideBranchCard
-                tree={tree}
-                branch={item.branch}
-                focused={focusedBranchId === item.branch.id}
-                hovered={hoveredBranchId === item.branch.id}
-                mainReasoningEffort={mainReasoningEffort}
-                isStreaming={isBranchStreaming(item.branch.id)}
-                onFocus={onFocusBranch}
-                onHover={onHoverBranch}
-                onSendFollowUp={onSendFollowUp}
-                onStopStream={onStopStream}
-                onToggleResolve={onToggleResolve}
-                onPrepareMerge={onPrepareMerge}
-                onCommitMerge={onCommitMerge}
-                onPromote={onPromote}
-                onPreviewImage={onPreviewImage}
-              />
-            </div>
-          );
-        })
-      )}
+          })
+        )}
+      </div>
     </aside>
   );
 }

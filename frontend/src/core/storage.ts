@@ -4,16 +4,20 @@ import type { ConversationTree, TreeNode } from './types';
 export const CONVERSATIONS_STORAGE_KEY = 'margin_chat_conversations_v1';
 export const SETTINGS_STORAGE_KEY = 'margin_chat_settings_v1';
 
+export type ThemePreference = 'system' | 'light' | 'dark';
+
 export interface AppSettings {
   upstreamBaseUrl: string;
   modelOverride: string;
   mockMode: boolean;
+  theme: ThemePreference;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   upstreamBaseUrl: 'http://localhost:30000/v1',
   modelOverride: '',
   mockMode: false,
+  theme: 'system',
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -181,6 +185,10 @@ export function loadSettingsFromStorage(): AppSettings {
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw);
     if (!isRecord(parsed)) return DEFAULT_SETTINGS;
+    const theme: ThemePreference =
+      parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system'
+        ? parsed.theme
+        : DEFAULT_SETTINGS.theme;
     return {
       upstreamBaseUrl:
         typeof parsed.upstreamBaseUrl === 'string' && parsed.upstreamBaseUrl.trim()
@@ -188,6 +196,7 @@ export function loadSettingsFromStorage(): AppSettings {
           : DEFAULT_SETTINGS.upstreamBaseUrl,
       modelOverride: typeof parsed.modelOverride === 'string' ? parsed.modelOverride : '',
       mockMode: typeof parsed.mockMode === 'boolean' ? parsed.mockMode : DEFAULT_SETTINGS.mockMode,
+      theme,
     };
   } catch {
     return DEFAULT_SETTINGS;

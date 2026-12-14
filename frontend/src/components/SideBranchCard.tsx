@@ -58,6 +58,7 @@ interface SideBranchCardProps {
   }) => void;
   onPromote: (branchId: BranchId) => void;
   onPreviewImage?: (img: ImageAttachment) => void;
+  collapseControl?: { version: number; collapsed: boolean } | null;
 }
 
 export function SideBranchCard({
@@ -76,6 +77,7 @@ export function SideBranchCard({
   onCommitMerge,
   onPromote,
   onPreviewImage,
+  collapseControl = null,
 }: SideBranchCardProps) {
   const [followUp, setFollowUp] = useState('');
   const [followUpImages, setFollowUpImages] = useState<ImageAttachment[]>([]);
@@ -86,7 +88,15 @@ export function SideBranchCard({
     branch.status === 'resolved' || branch.status === 'merged',
   );
   const prevStatusRef = useRef(branch.status);
+  const lastCollapseVersionRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (collapseControl && collapseControl.version !== lastCollapseVersionRef.current) {
+      lastCollapseVersionRef.current = collapseControl.version;
+      setCollapsed(collapseControl.collapsed);
+    }
+  }, [collapseControl]);
 
   useEffect(() => {
     if (prevStatusRef.current !== branch.status) {

@@ -4,10 +4,14 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   GitBranch,
+  GitFork,
   GitMerge,
   ImagePlus,
   MessageSquarePlus,
+  Pencil,
+  RefreshCw,
   Send,
   Sparkles,
   Square,
@@ -67,6 +71,22 @@ interface MainDocumentProps {
   ) => Promise<void>;
   onStopMain: () => void;
   onSwitchForkBranch: (forkNodeId: NodeId, targetChildId: NodeId) => void;
+  onEditAndForkUser?: (
+    targetUserNodeId: NodeId,
+    text: string,
+    effort: ReasoningEffort,
+    images?: ImageAttachment[],
+  ) => Promise<void>;
+  onRegenerateAssistant?: (
+    targetAssistantNodeId: NodeId,
+    effort: ReasoningEffort,
+  ) => Promise<void>;
+  onBranchFromAssistant?: (
+    anchorAssistantNodeId: NodeId,
+    text: string,
+    effort: ReasoningEffort,
+    images?: ImageAttachment[],
+  ) => Promise<void>;
   onLoadDemoThread: () => void;
   registerNodeElement: (nodeId: NodeId, el: HTMLElement | null) => void;
   documentRef?: React.Ref<HTMLElement>;
@@ -77,10 +97,14 @@ interface MainDocumentProps {
 function ForkBranchSwitcher({
   tree,
   forkNodeId,
+  variant = 'continuation',
+  disabled = false,
   onSwitch,
 }: {
   tree: ConversationTree;
   forkNodeId: NodeId;
+  variant?: 'continuation' | 'response' | 'root';
+  disabled?: boolean;
   onSwitch: (forkNodeId: NodeId, targetChildId: NodeId) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -116,6 +140,17 @@ function ForkBranchSwitcher({
 
   const kindMetaForChild = (child: TreeNode): { tag: string; preview: string } => {
     const imgPrefix = child.images && child.images.length > 0 ? `[${child.images.length} img] ` : '';
+    if (variant === 'response') {
+      const eff = child.telemetry?.reasoningEffort ? `effort: ${child.telemetry.reasoningEffort}` : child.status;
+      const kv =
+        child.telemetry?.cacheHitRate != null
+          ? ` · ${Math.round(child.telemetry.cacheHitRate * 100)}% KV`
+          : '';
+      return {
+        tag: `${eff}${kv}`,
+        preview: (child.content.replace(/\s+/g, ' ').trim() || '(streaming…)').slice(0, 56),
+      };
+    }
     if (child.kind === 'side_opening') {
       const q = extractSideOpeningQuestion(child.content);
       return {
@@ -132,26 +167,39 @@ function ForkBranchSwitcher({
       };
     }
     return {
-      tag: 'Main',
+      tag: variant === 'root' ? 'Prompt' : 'Main',
       preview: `${imgPrefix}${child.content.replace(/\s+/g, ' ').trim() || 'Continuation'}`.slice(0, 52),
     };
   };
 
   const stepBranch = (delta: number) => {
+    if (disabled) return;
     const nextIdx = (activeIdx + delta + children.length) % children.length;
     onSwitch(forkNodeId, children[nextIdx].id);
     setMenuOpen(false);
   };
 
   const activeMeta = kindMetaForChild(children[activeIdx]);
+  const isResponse = variant === 'response';
+  const unitLabel = isResponse ? 'Version' : 'Branch';
+  const barLabel =
+    variant === 'root'
+      ? 'Edited prompt branches'
+      : isResponse
+        ? 'Reply versions'
+        : 'Forked continuation';
 
   return (
-    <div className="branch-fork-bar" ref={wrapRef}>
+    <div
+      className={`branch-fork-bar ${isResponse ? 'branch-fork-bar--response' : ''} ${variant === 'root' ? 'branch-fork-bar--root' : ''}`}
+      ref={wrapRef}
+    >
       <div className="branch-fork-label">
-        <GitBranch size={13} />
-        <span>Forked continuation</span>
+        {isResponse ? <RefreshCw size={12} /> : <GitBranch size={13} />}
+        <span>{barLabel}</span>
         <span className="branch-fork-active-preview" title={activeMeta.preview}>
-          · {activeMeta.tag}: {activeMeta.preview}
+          · {activeMeta.tag}
+          {!isResponse ? `: ${activeMeta.preview}` : ''}
         </span>
       </div>
 
@@ -161,8 +209,9 @@ function ForkBranchSwitcher({
             type="button"
             className="branch-stepper-btn"
             onClick={() => stepBranch(-1)}
-            title="Previous branch"
-            aria-label="Previous branch"
+            disabled={disabled}
+            title={isResponse ? 'Previous version' : 'Previous branch'}
+            aria-label={isResponse ? 'Previous version' : 'Previous branch'}
           >
             <ChevronLeft size={13} />
           </button>
@@ -170,11 +219,16 @@ function ForkBranchSwitcher({
             type="button"
             className="branch-switcher-pill"
             onClick={() => setMenuOpen((prev) => !prev)}
+            disabled={disabled}
             aria-expanded={menuOpen}
-            title="Switch between continuation branches forked at this reply (O(1) pointer swap)"
+            title={
+              isResponse
+                ? 'Switch between regenerated reply versions (O(1) pointer swap)'
+                : 'Switch between continuation branches forked at this node (O(1) pointer swap)'
+            }
           >
             <span>
-              Branch {activeIdx + 1} / {children.length}
+              {unitLabel} {activeIdx + 1} / {children.length}
             </span>
             <ChevronDown size={12} />
           </button>
@@ -182,8 +236,9 @@ function ForkBranchSwitcher({
             type="button"
             className="branch-stepper-btn"
             onClick={() => stepBranch(1)}
-            title="Next branch"
-            aria-label="Next branch"
+            disabled={disabled}
+            title={isResponse ? 'Next version' : 'Next branch'}
+            aria-label={isResponse ? 'Next version' : 'Next branch'}
           >
             <ChevronRight size={13} />
           </button>
@@ -207,7 +262,7 @@ function ForkBranchSwitcher({
                 >
                   <span className="branch-switcher-option-top">
                     <span className="branch-switcher-option-title">
-                      Branch {idx + 1} ({meta.tag})
+                      {unitLabel} {idx + 1} ({meta.tag})
                     </span>
                     {isCurrent && <Check size={12} />}
                   </span>
@@ -243,6 +298,9 @@ export function MainDocument({
   onSendMain,
   onStopMain,
   onSwitchForkBranch,
+  onEditAndForkUser,
+  onRegenerateAssistant,
+  onBranchFromAssistant,
   onLoadDemoThread,
   registerNodeElement,
   documentRef,
@@ -256,6 +314,70 @@ export function MainDocument({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const reasoningEffort = mainReasoningEffort;
   const setReasoningEffort = onChangeMainReasoningEffort;
+
+  // Inline Turn Forking states
+  const [editingUserNodeId, setEditingUserNodeId] = useState<NodeId | null>(null);
+  const [editUserText, setEditUserText] = useState('');
+  const [editUserImages, setEditUserImages] = useState<ImageAttachment[]>([]);
+  const [editEffort, setEditEffort] = useState<ReasoningEffort>(mainReasoningEffort);
+
+  const [branchingFromNodeId, setBranchingFromNodeId] = useState<NodeId | null>(null);
+  const [branchText, setBranchText] = useState('');
+  const [branchEffort, setBranchEffort] = useState<ReasoningEffort>(mainReasoningEffort);
+
+  const [copiedNodeId, setCopiedNodeId] = useState<NodeId | null>(null);
+
+  useEffect(() => {
+    setEditingUserNodeId(null);
+    setBranchingFromNodeId(null);
+  }, [tree.id]);
+
+  const handleCopyNode = async (node: TreeNode) => {
+    try {
+      await navigator.clipboard.writeText(node.content);
+      setCopiedNodeId(node.id);
+      setTimeout(() => {
+        setCopiedNodeId((prev) => (prev === node.id ? null : prev));
+      }, 1500);
+    } catch {
+      // ignore clipboard errors in headless/restricted environments
+    }
+  };
+
+  const openEditUser = (node: TreeNode) => {
+    setBranchingFromNodeId(null);
+    setEditingUserNodeId(node.id);
+    setEditUserText(node.content);
+    setEditUserImages(node.images ? [...node.images] : []);
+    setEditEffort(mainReasoningEffort);
+  };
+
+  const submitEditUser = async (nodeId: NodeId) => {
+    const trimmed = editUserText.trim();
+    if ((!trimmed && editUserImages.length === 0) || isMainStreaming || !onEditAndForkUser) return;
+    const imgs = editUserImages.length > 0 ? editUserImages : undefined;
+    setEditingUserNodeId(null);
+    setEditUserText('');
+    setEditUserImages([]);
+    onDismissSelection();
+    await onEditAndForkUser(nodeId, trimmed, editEffort, imgs);
+  };
+
+  const openBranchFromAssistant = (nodeId: NodeId) => {
+    setEditingUserNodeId(null);
+    setBranchingFromNodeId(nodeId);
+    setBranchText('');
+    setBranchEffort(mainReasoningEffort);
+  };
+
+  const submitBranchFromAssistant = async (anchorNodeId: NodeId) => {
+    const trimmed = branchText.trim();
+    if (!trimmed || isMainStreaming || !onBranchFromAssistant) return;
+    setBranchingFromNodeId(null);
+    setBranchText('');
+    onDismissSelection();
+    await onBranchFromAssistant(anchorNodeId, trimmed, branchEffort);
+  };
 
   const mainPath = getMainPath(tree).filter((n) => n.kind !== 'system');
 
@@ -366,7 +488,15 @@ export function MainDocument({
             </div>
           </div>
         ) : (
-          mainPath.map((node) => {
+          <>
+            <ForkBranchSwitcher
+              tree={tree}
+              forkNodeId={tree.rootId}
+              variant="root"
+              disabled={isMainStreaming}
+              onSwitch={onSwitchForkBranch}
+            />
+            {mainPath.map((node) => {
             if (node.kind === 'merge') {
               const meta = node.mergeMeta;
               const takeawayOnly = node.content.replace(/^\[Side-note takeaway on "[^"]*"\]:\s*/, '');
@@ -401,39 +531,151 @@ export function MainDocument({
               const displayContent = isPromotedSide
                 ? extractSideOpeningQuestion(node.content)
                 : node.content;
+              const isEditing = editingUserNodeId === node.id;
               return (
                 <div key={node.id} className="doc-turn doc-turn--user" data-node-id={node.id}>
                   <div className="doc-turn-meta">
-                    <span className="role-label">You</span>
-                    {isPromotedSide && (
-                      <span className="promoted-tag">Promoted Side Thread</span>
-                    )}
+                    <div className="doc-turn-meta-left">
+                      <span className="role-label">You</span>
+                      {isPromotedSide && (
+                        <span className="promoted-tag">Promoted Side Thread</span>
+                      )}
+                    </div>
+                    <div className="doc-turn-meta-right">
+                      {!isPromotedSide && onEditAndForkUser && !isEditing && (
+                        <button
+                          type="button"
+                          className="turn-action-btn"
+                          onClick={() => openEditUser(node)}
+                          disabled={isMainStreaming}
+                          title="Edit prompt as a new branch — keeps earlier KV prefix cached and preserves this branch"
+                        >
+                          <Pencil size={12} />
+                          <span>Edit &amp; Fork</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                   {isPromotedSide && node.anchor?.quote && (
                     <div className="promoted-quote-pill">“{node.anchor.quote}”</div>
                   )}
-                  {node.images && node.images.length > 0 && (
-                    <div className="message-images">
-                      {node.images.map((img) => (
-                        <button
-                          key={img.id}
-                          type="button"
-                          className="message-image-btn"
-                          onClick={() => onPreviewImage?.(img)}
-                          title={`Preview ${img.name}`}
-                        >
-                          <img src={img.dataUrl} alt={img.name} className="message-image-thumb" />
-                        </button>
-                      ))}
-                    </div>
+                  {isEditing ? (
+                    <form
+                      className="inline-fork-form"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void submitEditUser(node.id);
+                      }}
+                    >
+                      <div className="inline-fork-hint">
+                        <GitFork size={12} />
+                        <span>
+                          Creates an immutable sibling branch — previous turns &amp; margin notes stay intact.
+                        </span>
+                      </div>
+                      {editUserImages.length > 0 && (
+                        <div className="composer-attachments composer-attachments--compact">
+                          {editUserImages.map((img) => (
+                            <div key={img.id} className="attachment-thumb">
+                              <button
+                                type="button"
+                                className="attachment-thumb-preview"
+                                onClick={() => onPreviewImage?.(img)}
+                                title={`Preview ${img.name}`}
+                              >
+                                <img src={img.dataUrl} alt={img.name} />
+                              </button>
+                              <button
+                                type="button"
+                                className="attachment-remove"
+                                onClick={() =>
+                                  setEditUserImages((prev) => prev.filter((item) => item.id !== img.id))
+                                }
+                                aria-label={`Remove ${img.name}`}
+                              >
+                                <X size={10} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <textarea
+                        className="inline-fork-textarea"
+                        rows={3}
+                        autoFocus
+                        value={editUserText}
+                        onChange={(e) => setEditUserText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                            e.preventDefault();
+                            void submitEditUser(node.id);
+                          } else if (e.key === 'Escape') {
+                            setEditingUserNodeId(null);
+                          }
+                        }}
+                        aria-label="Edit and fork prompt"
+                      />
+                      <div className="inline-fork-footer">
+                        <label className="effort-select-wrap">
+                          <span>Reasoning:</span>
+                          <select
+                            value={editEffort}
+                            onChange={(e) => setEditEffort(e.target.value as ReasoningEffort)}
+                            aria-label="Forked prompt reasoning effort"
+                          >
+                            <option value="off">off</option>
+                            <option value="low">low</option>
+                            <option value="medium">medium</option>
+                            <option value="high">high</option>
+                          </select>
+                        </label>
+                        <div className="inline-fork-actions">
+                          <button
+                            type="button"
+                            className="pill-btn pill-btn--xs"
+                            onClick={() => setEditingUserNodeId(null)}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            className="btn-primary btn-sm"
+                            disabled={(!editUserText.trim() && editUserImages.length === 0) || isMainStreaming}
+                          >
+                            <GitFork size={12} />
+                            <span>Fork &amp; Send</span>
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      {node.images && node.images.length > 0 && (
+                        <div className="message-images">
+                          {node.images.map((img) => (
+                            <button
+                              key={img.id}
+                              type="button"
+                              className="message-image-btn"
+                              onClick={() => onPreviewImage?.(img)}
+                              title={`Preview ${img.name}`}
+                            >
+                              <img src={img.dataUrl} alt={img.name} className="message-image-thumb" />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {displayContent && <div className="doc-user-text">{displayContent}</div>}
+                    </>
                   )}
-                  {displayContent && <div className="doc-user-text">{displayContent}</div>}
                 </div>
               );
             }
 
             // Assistant reply R_k on active main path — allow highlighting as soon as content streams
             const canHighlight = node.content.length > 0 && node.status !== 'error';
+            const canBranchFromHere = node.status === 'final' || node.status === 'stopped';
+            const isBranchingHere = branchingFromNodeId === node.id;
             const branchesForNode = visibleBranchesByNode[node.id] ?? [];
             const draftsForNode = draftComments.filter((d) => d.anchorNodeId === node.id);
             const anchors: AnchorHighlightItem[] = branchesForNode
@@ -486,6 +728,45 @@ export function MainDocument({
                         {branchesForNode.length === 1 ? 'note' : 'notes'}
                       </span>
                     )}
+                    {node.content && (
+                      <button
+                        type="button"
+                        className="turn-action-btn"
+                        onClick={() => void handleCopyNode(node)}
+                        title="Copy assistant reply Markdown"
+                      >
+                        {copiedNodeId === node.id ? <Check size={12} /> : <Copy size={12} />}
+                        <span>{copiedNodeId === node.id ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    )}
+                    {node.status !== 'streaming' && onRegenerateAssistant && (
+                      <button
+                        type="button"
+                        className="turn-action-btn"
+                        onClick={() => void onRegenerateAssistant(node.id, reasoningEffort)}
+                        disabled={isMainStreaming}
+                        title={`Regenerate reply as a new version (effort: ${reasoningEffort}) — keeps [Root .. U_k] KV-cached`}
+                      >
+                        <RefreshCw size={12} />
+                        <span>Regenerate</span>
+                      </button>
+                    )}
+                    {canBranchFromHere && onBranchFromAssistant && (
+                      <button
+                        type="button"
+                        className={`turn-action-btn ${isBranchingHere ? 'turn-action-btn--active' : ''}`}
+                        onClick={() =>
+                          isBranchingHere
+                            ? setBranchingFromNodeId(null)
+                            : openBranchFromAssistant(node.id)
+                        }
+                        disabled={isMainStreaming}
+                        title="Start a new main-thread branch from this reply without losing later turns"
+                      >
+                        <GitFork size={12} />
+                        <span>Branch</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -513,14 +794,94 @@ export function MainDocument({
 
                 <TelemetryStrip telemetry={node.telemetry} status={node.status} />
 
+                {node.parentId && (
+                  <ForkBranchSwitcher
+                    tree={tree}
+                    forkNodeId={node.parentId}
+                    variant="response"
+                    disabled={isMainStreaming}
+                    onSwitch={onSwitchForkBranch}
+                  />
+                )}
+
                 <ForkBranchSwitcher
                   tree={tree}
                   forkNodeId={node.id}
+                  variant="continuation"
+                  disabled={isMainStreaming}
                   onSwitch={onSwitchForkBranch}
                 />
+
+                {isBranchingHere && (
+                  <form
+                    className="inline-fork-form inline-fork-form--branch"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void submitBranchFromAssistant(node.id);
+                    }}
+                  >
+                    <div className="inline-fork-hint">
+                      <GitFork size={12} />
+                      <span>
+                        Branch a new continuation from this reply — keeps <code>[Root .. R_k]</code>{' '}
+                        cached and preserves later turns.
+                      </span>
+                    </div>
+                    <textarea
+                      className="inline-fork-textarea"
+                      rows={2}
+                      autoFocus
+                      value={branchText}
+                      onChange={(e) => setBranchText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          void submitBranchFromAssistant(node.id);
+                        } else if (e.key === 'Escape') {
+                          setBranchingFromNodeId(null);
+                        }
+                      }}
+                      placeholder="Ask a new follow-up branching from this reply…"
+                      aria-label="New branch follow-up"
+                    />
+                    <div className="inline-fork-footer">
+                      <label className="effort-select-wrap">
+                        <span>Reasoning:</span>
+                        <select
+                          value={branchEffort}
+                          onChange={(e) => setBranchEffort(e.target.value as ReasoningEffort)}
+                          aria-label="New branch reasoning effort"
+                        >
+                          <option value="off">off</option>
+                          <option value="low">low</option>
+                          <option value="medium">medium</option>
+                          <option value="high">high</option>
+                        </select>
+                      </label>
+                      <div className="inline-fork-actions">
+                        <button
+                          type="button"
+                          className="pill-btn pill-btn--xs"
+                          onClick={() => setBranchingFromNodeId(null)}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="btn-primary btn-sm"
+                          disabled={!branchText.trim() || isMainStreaming}
+                        >
+                          <Send size={11} />
+                          <span>Branch &amp; Send</span>
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                )}
               </article>
             );
-          })
+          })}
+          </>
         )}
       </div>
 

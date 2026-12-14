@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createDemoConversationTree, MockPrefixCache } from '../mockEngine';
-import { parseImportedConversation, serializeConversationTree } from '../storage';
+import {
+  DEFAULT_SETTINGS,
+  loadSettingsFromStorage,
+  parseImportedConversation,
+  saveSettingsToStorage,
+  serializeConversationTree,
+} from '../storage';
 import { buildPrompt } from '../tree';
 
 describe('ConversationTree JSON Export & Import Validation', () => {
@@ -20,5 +26,15 @@ describe('ConversationTree JSON Export & Import Validation', () => {
     expect(() =>
       parseImportedConversation(JSON.stringify({ id: 'x', rootId: 'r', mainLeafId: 'missing', nodes: {} })),
     ).toThrow(/rootId/);
+  });
+
+  it('persists and validates theme preference in AppSettings', () => {
+    window.localStorage.clear();
+    expect(loadSettingsFromStorage().theme).toBe('system');
+
+    saveSettingsToStorage({ ...DEFAULT_SETTINGS, theme: 'dark', mockMode: true });
+    const loaded = loadSettingsFromStorage();
+    expect(loaded.theme).toBe('dark');
+    expect(loaded.mockMode).toBe(true);
   });
 });

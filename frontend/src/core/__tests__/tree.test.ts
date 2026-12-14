@@ -5,13 +5,18 @@ import {
   appendSideUserTurn,
   buildPrompt,
   commitMergeToMain,
+  computeConversationCacheStats,
   computeSideBranchDeltaTokens,
   createConversationTree,
   createSideBranch,
   finalizeAssistantNode,
+  forkFromAssistantTurn,
+  forkUserTurn,
   getForkContinuationChildren,
   getMainPath,
   promoteToMain,
+  regenerateAssistantTurn,
+  renameConversation,
   setSideBranchStatus,
   startAssistantTurn,
   switchMainBranch,
@@ -340,5 +345,109 @@ describe('Prefix-Tree Core Invariants', () => {
     const sidePrompt = buildPrompt(side.tree, side.openingNode.id);
     // Exact byte-identical multimodal prefix [Root, U_1(with image), R_1]
     expect(sidePrompt.slice(0, mainPrompt.length)).toEqual(mainPrompt);
+  });
+
+  it('forkUserTurn creates immutable sibling prompt, keeps [Root .. parent] byte-identical, and switches back losslessly', () => {
+    const { tree: baseTree, u1, r1, u2, r2 } = buildTwoTurnMainTree();
+    const expectedPrefixBeforeU2 = buildPrompt(baseTree, r1.id);
+    const snapshotU2 = JSON.stringify(baseTree.nodes[u2.id]);
+    const snapshotR2 = JSON.stringify(baseTree.nodes[r2.id]);
+
+    // Edit & Fork U_2 without mutating U_2 or R_2
+    const forked = forkUserTurn(baseTree, u2.id, 'Compare FP8 vs INT8 KV quantization?', 2000);
+    expect(forked.node.parentId).toBe(r1.id);
+    expect(Object.isFrozen(forked.node)).toBe(true);
+    expect(JSON.stringify(forked.tree.nodes[u2.id])).toBe(snapshotU2);
+    expect(JSON.stringify(forked.tree.nodes[r2.id])).toBe(snapshotR2);
+    expect(forked.tree.lastLeafByChild[u2.id]).toBe(r2.id);
+
+    // Byte-identical prefix [Root .. R_1]
+    const forkedPrompt = buildPrompt(forked.tree, forked.node.id);
+    expect(forkedPrompt.slice(0, expectedPrefixBeforeU2.length)).toEqual(expectedPrefixBeforeU2);
+    expect(forkedPrompt[forkedPrompt.length - 1]).toEqual({
+      role: 'user',
+      content: 'Compare FP8 vs INT8 KV quantization?',
+    });
+
+    // Complete assistant turn on forked branch, then switch back to original U_2 -> R_2
+    const r2Alt = addFinalAssistantTurn(forked.tree, {
+      parentId: forked.node.id,
+      content: 'FP8 preserves dynamic range better than INT8 on Hopper/Blackwell.',
+      completionTokens: 16,
+      now: 2100,
+    });
+    const forkKids = getForkContinuationChildren(r2Alt.tree, r1.id);
+    expect(forkKids.children.map((c) => c.id)).toEqual([u2.id, forked.node.id]);
+
+    const switchedBack = switchMainBranch(r2Alt.tree, r1.id, u2.id, 2200);
+    expect(switchedBack.mainLeafId).toBe(r2.id);
+
+    const switchedToAlt = switchMainBranch(switchedBack, r1.id, forked.node.id, 2300);
+    expect(switchedToAlt.mainLeafId).toBe(r2Alt.node.id);
+
+    // Also verify editing & forking U_1 directly under rootId
+    const rootFork = forkUserTurn(switchedToAlt, u1.id, 'Explain SGLang Chunked Prefill', 2400);
+    expect(rootFork.node.parentId).toBe(rootFork.tree.rootId);
+    const rootForkKids = getForkContinuationChildren(rootFork.tree, rootFork.tree.rootId);
+    expect(rootForkKids.children.map((c) => c.id)).toEqual([u1.id, rootFork.node.id]);
+    const restoredOriginal = switchMainBranch(rootFork.tree, rootFork.tree.rootId, u1.id, 2500);
+    expect(restoredOriginal.mainLeafId).toBe(r2Alt.node.id);
+  });
+
+  it('regenerateAssistantTurn spawns sibling assistant under U_k with byte-identical [Root .. U_k] and preserves downstream turns', () => {
+    const { tree: baseTree, u1, r1, r2 } = buildTwoTurnMainTree();
+    const expectedPrompt = buildPrompt(baseTree, u1.id);
+    const snapshotR1 = JSON.stringify(baseTree.nodes[r1.id]);
+
+    const regen = regenerateAssistantTurn(baseTree, r1.id, 2000);
+    expect(regen.promptParentId).toBe(u1.id);
+    expect(regen.node.parentId).toBe(u1.id);
+    expect(regen.tree.lastLeafByChild[r1.id]).toBe(r2.id);
+    expect(JSON.stringify(regen.tree.nodes[r1.id])).toBe(snapshotR1);
+
+    // Prompt sent for regenerated reply is 100% byte-identical to [Root .. U_1]
+    expect(buildPrompt(regen.tree, regen.promptParentId)).toEqual(expectedPrompt);
+
+    let next = updateStreamingAssistantNode(
+      regen.tree,
+      regen.node.id,
+      { contentDelta: 'Alternative R_1 explanation of RadixAttention.' },
+      2050,
+    );
+    next = finalizeAssistantNode(next, regen.node.id, { status: 'final', now: 2100 });
+
+    const versions = getForkContinuationChildren(next, u1.id);
+    expect(versions.children.map((c) => c.id)).toEqual([r1.id, regen.node.id]);
+    expect(versions.activeChildId).toBe(regen.node.id);
+
+    // Switching back to original R_1 restores the full downstream U_2 -> R_2 continuation
+    const backToV1 = switchMainBranch(next, u1.id, r1.id, 2200);
+    expect(backToV1.mainLeafId).toBe(r2.id);
+  });
+
+  it('forkFromAssistantTurn branches off an earlier R_k while preserving downstream turns and computes cache stats', () => {
+    const { tree: baseTree, r1, u2, r2 } = buildTwoTurnMainTree();
+    const expectedPrefix = buildPrompt(baseTree, r1.id);
+
+    const branched = forkFromAssistantTurn(baseTree, r1.id, 'How does radix eviction pick victims?', 2000);
+    expect(branched.node.parentId).toBe(r1.id);
+    expect(branched.tree.lastLeafByChild[u2.id]).toBe(r2.id);
+    expect(buildPrompt(branched.tree, branched.node.id).slice(0, expectedPrefix.length)).toEqual(
+      expectedPrefix,
+    );
+
+    const kids = getForkContinuationChildren(branched.tree, r1.id);
+    expect(kids.children.map((c) => c.id)).toEqual([u2.id, branched.node.id]);
+
+    const stats = computeConversationCacheStats(branched.tree);
+    expect(stats.measuredTurns).toBe(2);
+    expect(stats.totalPromptTokens).toBe(1000);
+    expect(stats.totalCachedTokens).toBe(900);
+    expect(stats.overallCacheHitRate).toBeCloseTo(0.9, 5);
+    expect(stats.avgTtftMs).toBe(48);
+
+    const renamed = renameConversation(branched.tree, '  Radix Deep Dive  ', 2500);
+    expect(renamed.title).toBe('Radix Deep Dive');
+    expect(branched.tree.title).toBe('Explain RadixAttention');
   });
 });

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ArrowUpRight, Check, Copy, GitBranch, X } from 'lucide-react';
 import {
   buildPrompt,
+  computeConversationCacheStats,
   extractSideOpeningQuestion,
   getChildrenMap,
   getForkContinuationChildren,
@@ -41,6 +42,7 @@ export function TreeInspectorDrawer({
     [tree, effectiveSelectedId],
   );
   const mainPrompt = useMemo(() => buildPrompt(tree, tree.mainLeafId), [tree]);
+  const cacheStats = useMemo(() => computeConversationCacheStats(tree), [tree]);
 
   const sharedPrefixCount = useMemo(() => {
     let shared = 0;
@@ -195,6 +197,20 @@ export function TreeInspectorDrawer({
           <span>Conversation Prefix Tree</span>
           <span className="inspector-count">{Object.keys(tree.nodes).length} nodes</span>
         </div>
+        {cacheStats.measuredTurns > 0 && cacheStats.overallCacheHitRate != null && (
+          <div className="inspector-kv-banner">
+            <span>
+              KV reuse: <strong>{Math.round(cacheStats.overallCacheHitRate * 100)}%</strong> (
+              {cacheStats.totalCachedTokens.toLocaleString()} /{' '}
+              {cacheStats.totalPromptTokens.toLocaleString()} tok)
+            </span>
+            {cacheStats.avgTtftMs != null && (
+              <span>
+                Avg TTFT: <strong>{cacheStats.avgTtftMs}ms</strong>
+              </span>
+            )}
+          </div>
+        )}
         <div className="inspector-tree-scroll">{renderTree(tree.rootId, 0)}</div>
       </div>
 

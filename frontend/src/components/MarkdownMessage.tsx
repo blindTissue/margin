@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
@@ -45,6 +46,70 @@ interface FallbackRectItem {
 }
 
 const EMPTY_ANCHORS: AnchorHighlightItem[] = [];
+
+function extractPlainText(node: React.ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(extractPlainText).join('');
+  }
+  if (isValidElement<{ children?: React.ReactNode }>(node)) {
+    return extractPlainText(node.props.children);
+  }
+  return '';
+}
+
+function CodeBlockPre({
+  children,
+  ...props
+}: React.ComponentPropsWithoutRef<'pre'>) {
+  const [copied, setCopied] = useState(false);
+
+  let language = '';
+  if (isValidElement<{ className?: string }>(children)) {
+    const cls = children.props.className ?? '';
+    const match = cls.match(/language-([a-zA-Z0-9_+-]+)/);
+    if (match) {
+      language = match[1];
+    }
+  }
+
+  const handleCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const raw = extractPlainText(children).replace(/\n$/, '');
+    try {
+      await navigator.clipboard.writeText(raw);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // ignore clipboard errors in restricted environments
+    }
+  };
+
+  return (
+    <div className="code-block-shell">
+      <div className="code-block-header" data-anchor-ignore="true">
+        <span className="code-block-lang">{language || 'code'}</span>
+        <button
+          type="button"
+          className="code-block-copy-btn"
+          onClick={(e) => void handleCopy(e)}
+          aria-label="Copy code block"
+          title="Copy code"
+        >
+          {copied ? <Check size={12} /> : <Copy size={12} />}
+          <span>{copied ? 'Copied' : 'Copy'}</span>
+        </button>
+      </div>
+      <pre {...props}>{children}</pre>
+    </div>
+  );
+}
+
+const MARKDOWN_COMPONENTS = {
+  pre: CodeBlockPre,
+};
 
 export function MarkdownMessage({
   nodeId,
@@ -268,7 +333,11 @@ export function MarkdownMessage({
         </div>
       )}
 
-      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={[rehypeHighlight]}
+        components={MARKDOWN_COMPONENTS}
+      >
         {content}
       </ReactMarkdown>
     </div>

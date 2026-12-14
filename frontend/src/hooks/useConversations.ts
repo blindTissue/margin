@@ -17,8 +17,12 @@ import {
   createConversationTree,
   createSideBranch,
   finalizeAssistantNode,
+  forkFromAssistantTurn,
+  forkUserTurn,
   getLastAssistantInSideBranch,
   promoteToMain,
+  regenerateAssistantTurn,
+  renameConversation,
   setSideBranchStatus,
   startAssistantTurn,
   switchMainBranch,
@@ -391,7 +395,126 @@ export function useConversations(options: UseConversationsOptions) {
   const switchForkBranch = useCallback(
     (forkNodeId: NodeId, targetChildId: NodeId) => {
       const treeId = activeIdRef.current;
+      const key = streamKeyFor(treeId, 'main');
+      if (controllersRef.current.has(key)) return;
       updateTreeById(treeId, (tree) => switchMainBranch(tree, forkNodeId, targetChildId));
+    },
+    [updateTreeById],
+  );
+
+  const editAndForkUserMessage = useCallback(
+    async (
+      targetUserNodeId: NodeId,
+      text: string,
+      reasoningEffort: ReasoningEffort,
+      images?: ImageAttachment[],
+    ) => {
+      const trimmed = text.trim();
+      const hasImages = Boolean(images && images.length > 0);
+      if (!trimmed && !hasImages) return;
+      const tree = getTreeById(activeIdRef.current);
+      if (!tree) return;
+
+      const key = streamKeyFor(tree.id, 'main');
+      if (controllersRef.current.has(key)) return;
+
+      const { tree: afterFork, node: newUserNode } = forkUserTurn(
+        tree,
+        targetUserNodeId,
+        trimmed,
+        Date.now(),
+        images,
+      );
+      const messages = buildPrompt(afterFork, newUserNode.id);
+      const { tree: afterStart, node: asstNode } = startAssistantTurn(afterFork, {
+        parentId: newUserNode.id,
+      });
+
+      updateTreeById(tree.id, () => afterStart);
+
+      await runCompletionStream({
+        treeId: tree.id,
+        branchKey: 'main',
+        assistantNodeId: asstNode.id,
+        messages,
+        reasoningEffort,
+      });
+    },
+    [getTreeById, runCompletionStream, updateTreeById],
+  );
+
+  const regenerateAssistantMessage = useCallback(
+    async (targetAssistantNodeId: NodeId, reasoningEffort: ReasoningEffort) => {
+      const tree = getTreeById(activeIdRef.current);
+      if (!tree) return;
+
+      const key = streamKeyFor(tree.id, 'main');
+      if (controllersRef.current.has(key)) return;
+
+      const {
+        tree: afterStart,
+        node: asstNode,
+        promptParentId,
+      } = regenerateAssistantTurn(tree, targetAssistantNodeId, Date.now());
+      const messages = buildPrompt(afterStart, promptParentId);
+
+      updateTreeById(tree.id, () => afterStart);
+
+      await runCompletionStream({
+        treeId: tree.id,
+        branchKey: 'main',
+        assistantNodeId: asstNode.id,
+        messages,
+        reasoningEffort,
+      });
+    },
+    [getTreeById, runCompletionStream, updateTreeById],
+  );
+
+  const branchFromAssistantMessage = useCallback(
+    async (
+      anchorAssistantNodeId: NodeId,
+      text: string,
+      reasoningEffort: ReasoningEffort,
+      images?: ImageAttachment[],
+    ) => {
+      const trimmed = text.trim();
+      const hasImages = Boolean(images && images.length > 0);
+      if (!trimmed && !hasImages) return;
+      const tree = getTreeById(activeIdRef.current);
+      if (!tree) return;
+
+      const key = streamKeyFor(tree.id, 'main');
+      if (controllersRef.current.has(key)) return;
+
+      const { tree: afterFork, node: userNode } = forkFromAssistantTurn(
+        tree,
+        anchorAssistantNodeId,
+        trimmed,
+        Date.now(),
+        images,
+      );
+      const messages = buildPrompt(afterFork, userNode.id);
+      const { tree: afterStart, node: asstNode } = startAssistantTurn(afterFork, {
+        parentId: userNode.id,
+      });
+
+      updateTreeById(tree.id, () => afterStart);
+
+      await runCompletionStream({
+        treeId: tree.id,
+        branchKey: 'main',
+        assistantNodeId: asstNode.id,
+        messages,
+        reasoningEffort,
+      });
+    },
+    [getTreeById, runCompletionStream, updateTreeById],
+  );
+
+  const renameChat = useCallback(
+    (id: string, title: string) => {
+      updateTreeById(id, (tree) => renameConversation(tree, title));
     },
     [updateTreeById],
   );
@@ -451,6 +574,10 @@ export function useConversations(options: UseConversationsOptions) {
     commitMerge,
     promoteBranch,
     switchForkBranch,
+    editAndForkUserMessage,
+    regenerateAssistantMessage,
+    branchFromAssistantMessage,
+    renameChat,
     createNewChat,
     loadDemoThread,
     deleteChat,
