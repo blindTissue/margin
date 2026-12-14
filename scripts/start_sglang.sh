@@ -153,7 +153,7 @@ case "$MODE" in
     ;;
 
   *)
-    echo "Unknown mode: $MODE (expected: nvfp4 | --fp8 | --local-cached)" >&2
+    echo "Unknown mode: $MODE (expected: nvfp4 | --mtp | --fp8 | --local-cached)" >&2
     exit 1
     ;;
 esac

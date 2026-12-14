@@ -49,14 +49,14 @@ Works with **SGLang**, **vLLM**, **llama.cpp**, **OpenAI**, **OpenRouter**, or a
 cd frontend && pnpm install && pnpm build
 
 # 2. Start the local server on port 8000
-cd ../backend && uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
+cd ../backend && uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 Open **`http://localhost:8000`**:
 
 - **Try offline right away:** Click **Mock** → **Load Demo Thread** in the top bar.
 - **Use a local model (SGLang / vLLM / llama.cpp):** By default, the app connects to `http://localhost:30000/v1` and auto-detects your running model.
-- **Use OpenAI / OpenRouter / remote servers:** Start the backend with `ALLOWED_UPSTREAM_HOSTS=*`, click the status pill in the top bar, and paste your server URL and optional API key.
+- **Use OpenAI / OpenRouter / remote servers:** Start the backend with explicit allowed hosts (e.g. `ALLOWED_UPSTREAM_HOSTS=api.openai.com,openrouter.ai`), click the status pill in the top bar, and paste your server URL and optional API key. *(Avoid combining `ALLOWED_UPSTREAM_HOSTS=*` with `--host 0.0.0.0`, which would expose an unauthenticated proxy on your network.)*
 
 ### Development Mode (Hot Reload)
 
@@ -84,7 +84,7 @@ Build a standalone static demo (`hf_space_dist/`) that opens directly in Mock Mo
 | Variable | Default | What it does |
 |---|---|---|
 | `SGLANG_BASE_URL` | `http://localhost:30000/v1` | Default AI server URL |
-| `ALLOWED_UPSTREAM_HOSTS` | *(localhost / default host)* | Extra allowed hostnames for custom server URLs (set to `*` to allow any URL) |
+| `ALLOWED_UPSTREAM_HOSTS` | *(localhost / default host)* | Comma-separated allowed hostnames for custom server URLs, e.g. `api.openai.com,openrouter.ai` (avoid `*` on `0.0.0.0`) |
 | `TAVILY_API_KEY` | *(optional)* | Use Tavily for the **Web** search tool |
 | `BRAVE_API_KEY` | *(optional)* | Use Brave Search for the **Web** search tool |
 | `SEARXNG_URL` | *(optional)* | Use a self-hosted SearXNG instance for the **Web** search tool |

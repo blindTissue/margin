@@ -18,6 +18,16 @@ interface WebActivityBlockProps {
   compact?: boolean;
 }
 
+function isSafeHttpUrl(url?: string): url is string {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function getHostname(url: string): string {
   try {
     return new URL(url).hostname.replace(/^www\./, '');
@@ -50,13 +60,18 @@ export function WebActivityBlock({
     const seen = new Set<string>();
     const list: WebSearchSource[] = [];
     for (const ev of webActivity) {
-      if (ev.type === 'fetch_url' && ev.url && ev.status === 'done' && !seen.has(ev.url)) {
+      if (
+        ev.type === 'fetch_url' &&
+        isSafeHttpUrl(ev.url) &&
+        ev.status === 'done' &&
+        !seen.has(ev.url)
+      ) {
         seen.add(ev.url);
         list.push({ title: ev.title || getHostname(ev.url), url: ev.url });
       }
       if (ev.type === 'web_search' && ev.results) {
         for (const r of ev.results) {
-          if (r.url && !seen.has(r.url)) {
+          if (isSafeHttpUrl(r.url) && !seen.has(r.url)) {
             seen.add(r.url);
             list.push(r);
           }
@@ -134,7 +149,7 @@ export function WebActivityBlock({
                   ) : ev.type === 'fetch_url' ? (
                     <>
                       Read:{' '}
-                      {ev.url ? (
+                      {isSafeHttpUrl(ev.url) ? (
                         <a
                           href={ev.url}
                           target="_blank"
@@ -143,6 +158,8 @@ export function WebActivityBlock({
                         >
                           {ev.title || getHostname(ev.url)}
                         </a>
+                      ) : ev.url ? (
+                        <span>{ev.title || ev.url}</span>
                       ) : (
                         <span>page</span>
                       )}
