@@ -797,6 +797,152 @@ export function renameConversation(
   };
 }
 
+/**
+ * Updates the root system prompt ONLY before any conversation turns exist (1-node tree).
+ * Once any user/assistant turn has been added, rootId is permanently frozen to preserve KV prefixes.
+ */
+export function updateRootSystemPrompt(
+  tree: ConversationTree,
+  systemPrompt: string,
+  now: number = Date.now(),
+): ConversationTree {
+  if (Object.keys(tree.nodes).length > 1) {
+    throw new Error(
+      'Invariant violation: cannot modify root system prompt after conversation turns exist',
+    );
+  }
+  const root = tree.nodes[tree.rootId];
+  if (!root) {
+    throw new Error(`Root node ${tree.rootId} not found`);
+  }
+  const clean = systemPrompt.trim() || DEFAULT_SYSTEM_PROMPT;
+  if (clean === root.content) return tree;
+
+  const updatedRoot = freezeNode({
+    ...root,
+    content: clean,
+  });
+  return {
+    ...tree,
+    updatedAt: now,
+    nodes: {
+      ...tree.nodes,
+      [tree.rootId]: updatedRoot,
+    },
+  };
+}
+
+/**
+ * Exports the active main path along with anchored margin comments and consulted web sources
+ * as a clean, human-readable Markdown document.
+ */
+export function exportConversationToMarkdown(tree: ConversationTree): string {
+  const mainPath = getMainPath(tree);
+  const mainIds = new Set(mainPath.map((n) => n.id));
+  const lines: string[] = [`# ${tree.title}`, ''];
+
+  const rootNode = tree.nodes[tree.rootId];
+  if (rootNode && rootNode.content !== DEFAULT_SYSTEM_PROMPT) {
+    lines.push(`> **System Prompt:** ${rootNode.content.replace(/\n+/g, ' ')}`, '');
+  }
+
+  for (const node of mainPath) {
+    if (node.kind === 'system') continue;
+
+    if (node.kind === 'merge') {
+      const meta = node.mergeMeta;
+      const body = node.content.replace(/^\[Side-note takeaway on "[^"]*"\]:\s*/, '');
+      lines.push(
+        `> **Merged Side-Note Takeaway**${meta?.quote ? ` *(on “${meta.quote}”)*` : ''}: ${body}`,
+        '',
+      );
+      continue;
+    }
+
+    if (node.role === 'user') {
+      const display =
+        node.kind === 'side_opening' ? extractSideOpeningQuestion(node.content) : node.content;
+      lines.push('## You', '');
+      if (node.kind === 'side_opening' && node.anchor?.quote) {
+        lines.push(`> *Promoted side thread on:* “${node.anchor.quote}”`, '');
+      }
+      if (display) {
+        lines.push(display, '');
+      }
+      continue;
+    }
+
+    // Assistant turn
+    lines.push('## Assistant', '');
+    if (node.content) {
+      lines.push(node.content, '');
+    }
+
+    // Deduplicated web sources consulted during this reply
+    if (node.webActivity && node.webActivity.length > 0) {
+      const seenUrls = new Set<string>();
+      const sources: Array<{ title: string; url: string }> = [];
+      for (const ev of node.webActivity) {
+        if (ev.type === 'fetch_url' && ev.url && ev.status === 'done' && !seenUrls.has(ev.url)) {
+          seenUrls.add(ev.url);
+          sources.push({ title: ev.title || ev.url, url: ev.url });
+        }
+        if (ev.type === 'web_search' && ev.results) {
+          for (const r of ev.results) {
+            if (r.url && !seenUrls.has(r.url)) {
+              seenUrls.add(r.url);
+              sources.push({ title: r.title || r.url, url: r.url });
+            }
+          }
+        }
+      }
+      if (sources.length > 0) {
+        lines.push('**Sources:**');
+        for (const src of sources) {
+          lines.push(`- [${src.title}](${src.url})`);
+        }
+        lines.push('');
+      }
+    }
+
+    // Anchored margin notes for this assistant reply (excluding promoted main continuations)
+    const anchoredBranches = Object.values(tree.sideBranches)
+      .filter(
+        (b) =>
+          b.anchorNodeId === node.id &&
+          !mainIds.has(b.openingNodeId) &&
+          b.status !== 'promoted',
+      )
+      .sort(
+        (a, b) =>
+          (tree.nodes[a.openingNodeId]?.anchor?.textStart ?? 0) -
+          (tree.nodes[b.openingNodeId]?.anchor?.textStart ?? 0),
+      );
+
+    if (anchoredBranches.length > 0) {
+      lines.push('### Margin Notes', '');
+      for (const branch of anchoredBranches) {
+        const opening = tree.nodes[branch.openingNodeId];
+        const quote = opening?.anchor?.quote ?? '';
+        lines.push(`- **“${quote}”** *(${branch.status})*`);
+        const turns = getSideBranchNodes(tree, branch.id);
+        for (const turn of turns) {
+          const text =
+            turn.kind === 'side_opening'
+              ? extractSideOpeningQuestion(turn.content)
+              : turn.content;
+          if (!text) continue;
+          const speaker = turn.role === 'user' ? 'Q' : 'A';
+          lines.push(`  - **${speaker}:** ${text.replace(/\n+/g, ' ')}`);
+        }
+      }
+      lines.push('');
+    }
+  }
+
+  return lines.join('\n').trimEnd() + '\n';
+}
+
 export interface ConversationCacheStats {
   measuredTurns: number;
   totalPromptTokens: number;

@@ -64,7 +64,7 @@ def resolve_upstream_url(override_url: str | None) -> str:
         raise ValueError("Upstream URL must not contain query parameters or fragments")
 
     allowed = _allowed_hosts(default_url)
-    if parsed.hostname.lower() not in allowed:
+    if "*" not in allowed and parsed.hostname.lower() not in allowed:
         raise ValueError(
             f"Upstream host '{parsed.hostname}' is not allowed. "
             f"Allowed hosts: {', '.join(sorted(allowed))}"

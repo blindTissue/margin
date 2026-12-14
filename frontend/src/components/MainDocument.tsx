@@ -97,6 +97,7 @@ interface MainDocumentProps {
     webSearch?: boolean,
   ) => Promise<void>;
   onLoadDemoThread: () => void;
+  onUpdateSystemPrompt?: (prompt: string) => void;
   registerNodeElement: (nodeId: NodeId, el: HTMLElement | null) => void;
   documentRef?: React.Ref<HTMLElement>;
   onContentLayoutChange?: () => void;
@@ -314,6 +315,7 @@ export function MainDocument({
   onRegenerateAssistant,
   onBranchFromAssistant,
   onLoadDemoThread,
+  onUpdateSystemPrompt,
   registerNodeElement,
   documentRef,
   onContentLayoutChange,
@@ -338,11 +340,16 @@ export function MainDocument({
   const [branchEffort, setBranchEffort] = useState<ReasoningEffort>(mainReasoningEffort);
 
   const [copiedNodeId, setCopiedNodeId] = useState<NodeId | null>(null);
+  const [sysPromptOpen, setSysPromptOpen] = useState(false);
+  const rootSystemPrompt = tree.nodes[tree.rootId]?.content ?? '';
+  const [sysPromptDraft, setSysPromptDraft] = useState(rootSystemPrompt);
 
   useEffect(() => {
     setEditingUserNodeId(null);
     setBranchingFromNodeId(null);
-  }, [tree.id]);
+    setSysPromptOpen(false);
+    setSysPromptDraft(tree.nodes[tree.rootId]?.content ?? '');
+  }, [tree.id, tree.rootId]);
 
   const handleCopyNode = async (node: TreeNode) => {
     try {
@@ -498,6 +505,35 @@ export function MainDocument({
                 </button>
               )}
             </div>
+
+            {onUpdateSystemPrompt && (
+              <div className="welcome-sysprompt">
+                <button
+                  type="button"
+                  className="welcome-sysprompt-toggle"
+                  onClick={() => setSysPromptOpen((p) => !p)}
+                  aria-expanded={sysPromptOpen}
+                >
+                  {sysPromptOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>Customize System Prompt (frozen after Turn 1 for KV-prefix caching)</span>
+                </button>
+                {sysPromptOpen && (
+                  <div className="welcome-sysprompt-body">
+                    <textarea
+                      className="inline-fork-textarea"
+                      rows={3}
+                      value={sysPromptDraft}
+                      onChange={(e) => {
+                        setSysPromptDraft(e.target.value);
+                        onUpdateSystemPrompt(e.target.value);
+                      }}
+                      aria-label="System prompt"
+                      placeholder="Define the assistant's persona or formatting instructions…"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         ) : (
           <>

@@ -114,9 +114,20 @@ async def test_models_endpoint_proxies_default_and_override(monkeypatch: pytest.
         )
         assert resp_blocked.status_code == 400
 
+        monkeypatch.setenv("ALLOWED_UPSTREAM_HOSTS", "*")
+        resp_wildcard = await client.get(
+            "/api/v1/models",
+            headers={
+                "X-Upstream-Base-URL": "https://api.openai.com/v1",
+                "Authorization": "Bearer sk-demo",
+            },
+        )
+        assert resp_wildcard.status_code == 200
+
     assert seen_urls == [
         "http://localhost:30000/v1/models",
         "http://127.0.0.1:30001/v1/models",
+        "https://api.openai.com/v1/models",
     ]
 
 

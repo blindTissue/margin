@@ -14,6 +14,7 @@ htmlcov/
 # Node / Frontend
 node_modules/
 frontend/dist/
+hf_space_dist/
 *.tsbuildinfo
 .vite/
 coverage/

@@ -113,12 +113,14 @@ export function App() {
   const connection = useSglangConnection({
     upstreamBaseUrl: settings.upstreamBaseUrl,
     modelOverride: settings.modelOverride,
+    apiKey: settings.apiKey,
     mockMode: settings.mockMode,
   });
 
   const conv = useConversations({
     mockMode: settings.mockMode,
     upstreamBaseUrl: settings.upstreamBaseUrl,
+    apiKey: settings.apiKey,
     activeModel: connection.activeModel,
   });
 
@@ -643,6 +645,7 @@ export function App() {
               onRegenerateAssistant={conv.regenerateAssistantMessage}
               onBranchFromAssistant={conv.branchFromAssistantMessage}
               onLoadDemoThread={handleLoadDemoThread}
+              onUpdateSystemPrompt={conv.setSystemPrompt}
               registerNodeElement={registerNodeElement}
               documentRef={mainDocumentRef}
               onContentLayoutChange={measureAnchorTops}

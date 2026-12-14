@@ -15,9 +15,10 @@ export interface SglangConnectionState {
 export function useSglangConnection(options: {
   upstreamBaseUrl: string;
   modelOverride: string;
+  apiKey?: string;
   mockMode: boolean;
 }): SglangConnectionState {
-  const { upstreamBaseUrl, modelOverride, mockMode } = options;
+  const { upstreamBaseUrl, modelOverride, apiKey, mockMode } = options;
   const [status, setStatus] = useState<ConnectionStatus>(mockMode ? 'mock' : 'checking');
   const [models, setModels] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -33,7 +34,7 @@ export function useSglangConnection(options: {
     setStatus('checking');
     setError(null);
     try {
-      const discovered = await fetchAvailableModels(upstreamBaseUrl);
+      const discovered = await fetchAvailableModels(upstreamBaseUrl, apiKey);
       setModels(discovered);
       setStatus('connected');
     } catch (err) {
@@ -41,7 +42,7 @@ export function useSglangConnection(options: {
       setStatus('offline');
       setError((err as Error).message);
     }
-  }, [mockMode, upstreamBaseUrl]);
+  }, [apiKey, mockMode, upstreamBaseUrl]);
 
   useEffect(() => {
     void refresh();

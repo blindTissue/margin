@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createDemoConversationTree, streamMockCompletion } from '../core/mockEngine';
 import { streamChatCompletion } from '../core/sse';
 import {
+  IS_DEMO_BUILD,
   loadConversationsFromStorage,
   parseImportedConversation,
   saveConversationsToStorage,
@@ -29,6 +30,7 @@ import {
   startAssistantTurn,
   switchMainBranch,
   switchMainPathToIncludeNode,
+  updateRootSystemPrompt,
   updateStreamingAssistantNode,
 } from '../core/tree';
 import type {
@@ -54,15 +56,17 @@ export interface MergePreviewResult {
 export interface UseConversationsOptions {
   mockMode: boolean;
   upstreamBaseUrl: string;
+  apiKey?: string;
   activeModel: string;
 }
 
 export function useConversations(options: UseConversationsOptions) {
-  const { mockMode, upstreamBaseUrl, activeModel } = options;
+  const { mockMode, upstreamBaseUrl, apiKey, activeModel } = options;
 
   const [conversations, setConversations] = useState<ConversationTree[]>(() => {
     const saved = loadConversationsFromStorage();
-    return saved.length > 0 ? saved : [createConversationTree()];
+    if (saved.length > 0) return saved;
+    return [IS_DEMO_BUILD ? createDemoConversationTree() : createConversationTree()];
   });
 
   const [activeId, setActiveId] = useState<string>(() => conversations[0]?.id ?? '');
@@ -164,6 +168,7 @@ export function useConversations(options: UseConversationsOptions) {
               reasoningEffort: params.reasoningEffort,
               webSearch: params.webSearch,
               upstreamBaseUrl,
+              apiKey,
               signal: controller.signal,
               onDelta,
             });
@@ -195,7 +200,7 @@ export function useConversations(options: UseConversationsOptions) {
         });
       }
     },
-    [activeModel, mockMode, updateTreeById, upstreamBaseUrl],
+    [activeModel, apiKey, mockMode, updateTreeById, upstreamBaseUrl],
   );
 
   const sendMainMessage = useCallback(
@@ -378,6 +383,7 @@ export function useConversations(options: UseConversationsOptions) {
             model: activeModel,
             reasoningEffort: condenseEffort,
             upstreamBaseUrl,
+            apiKey,
           });
 
       return {
@@ -388,7 +394,7 @@ export function useConversations(options: UseConversationsOptions) {
         condenseTelemetry: result.telemetry,
       };
     },
-    [activeModel, getTreeById, mockMode, upstreamBaseUrl],
+    [activeModel, apiKey, getTreeById, mockMode, upstreamBaseUrl],
   );
 
   const commitMerge = useCallback(
@@ -576,6 +582,17 @@ export function useConversations(options: UseConversationsOptions) {
     [updateTreeById],
   );
 
+  const setSystemPrompt = useCallback(
+    (systemPrompt: string) => {
+      const treeId = activeIdRef.current;
+      updateTreeById(treeId, (tree) => {
+        if (Object.keys(tree.nodes).length > 1) return tree;
+        return updateRootSystemPrompt(tree, systemPrompt);
+      });
+    },
+    [updateTreeById],
+  );
+
   const createNewChat = useCallback(() => {
     const fresh = createConversationTree();
     setConversations((prev) => [fresh, ...prev]);
@@ -636,6 +653,7 @@ export function useConversations(options: UseConversationsOptions) {
     regenerateAssistantMessage,
     branchFromAssistantMessage,
     renameChat,
+    setSystemPrompt,
     createNewChat,
     loadDemoThread,
     deleteChat,

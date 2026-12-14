@@ -276,6 +276,17 @@ export function HeaderBar({
                 />
               </label>
 
+              <label className="settings-field">
+                <span>API Key (optional, Bearer token)</span>
+                <input
+                  type="password"
+                  value={settings.apiKey}
+                  onChange={(e) => onUpdateSettings({ apiKey: e.target.value })}
+                  placeholder="Optional — for OpenAI, OpenRouter, vLLM, etc."
+                  autoComplete="off"
+                />
+              </label>
+
               {connection.models.length > 0 && !settings.mockMode && (
                 <div className="settings-discovered">
                   <span className="settings-label">Discovered models:</span>

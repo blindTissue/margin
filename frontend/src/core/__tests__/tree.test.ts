@@ -9,6 +9,7 @@ import {
   computeSideBranchDeltaTokens,
   createConversationTree,
   createSideBranch,
+  exportConversationToMarkdown,
   finalizeAssistantNode,
   forkFromAssistantTurn,
   forkUserTurn,
@@ -22,6 +23,7 @@ import {
   startAssistantTurn,
   switchMainBranch,
   switchMainPathToIncludeNode,
+  updateRootSystemPrompt,
   updateStreamingAssistantNode,
 } from '../tree';
 import type { ConversationTree, TextAnchor, TreeNode } from '../types';
@@ -554,5 +556,39 @@ describe('Prefix-Tree Core Invariants', () => {
       role: 'assistant',
       content: 'Latest SGLang supports RadixAttention.',
     });
+  });
+
+  it('allows updating root system prompt before Turn 1, blocks edits after Turn 1, and exports readable Markdown with margin notes', () => {
+    let t = createConversationTree({ title: 'Markdown Export Check', now: 1000 });
+    t = updateRootSystemPrompt(t, 'Be maximally concise and cite equations.', 1050);
+    expect(t.nodes[t.rootId].content).toBe('Be maximally concise and cite equations.');
+
+    const u1 = appendMainUserTurn(t, 'Explain RadixAttention', 1100);
+    expect(() => updateRootSystemPrompt(u1.tree, 'Illegal edit after Turn 1')).toThrow(
+      /Invariant violation/,
+    );
+
+    const r1 = addFinalAssistantTurn(u1.tree, {
+      parentId: u1.node.id,
+      content: 'RadixAttention caches KV blocks in a radix tree across requests.',
+      now: 1200,
+    });
+    const side = createSideBranch(r1.tree, r1.node.id, sampleAnchorA, 'How is eviction triggered?', 1300);
+    const sideReply = addFinalAssistantTurn(side.tree, {
+      parentId: side.openingNode.id,
+      branchId: side.branch.id,
+      content: 'LRU eviction drops least recently used leaves.',
+      now: 1400,
+    });
+
+    const md = exportConversationToMarkdown(sideReply.tree);
+    expect(md).toContain('# Markdown Export Check');
+    expect(md).toContain('> **System Prompt:** Be maximally concise and cite equations.');
+    expect(md).toContain('## You');
+    expect(md).toContain('## Assistant');
+    expect(md).toContain('### Margin Notes');
+    expect(md).toContain('“radix tree”');
+    expect(md).toContain('How is eviction triggered?');
+    expect(md).toContain('LRU eviction drops least recently used leaves.');
   });
 });

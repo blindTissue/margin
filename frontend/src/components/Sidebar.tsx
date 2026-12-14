@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
-import { Download, MessageSquarePlus, Pencil, Search, Trash2, Upload, X } from 'lucide-react';
+import { Download, FileText, MessageSquarePlus, Pencil, Search, Trash2, Upload, X } from 'lucide-react';
 import { serializeConversationTree } from '../core/storage';
+import { exportConversationToMarkdown } from '../core/tree';
 import type { ConversationTree } from '../core/types';
 
 interface SidebarProps {
@@ -43,6 +44,19 @@ export function Sidebar({
     const safeName = activeConv.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'conversation';
     link.href = url;
     link.download = `margin-chat-${safeName}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportMarkdown = () => {
+    if (!activeConv) return;
+    const md = exportConversationToMarkdown(activeConv);
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const safeName = activeConv.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'conversation';
+    link.href = url;
+    link.download = `margin-chat-${safeName}.md`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -208,12 +222,22 @@ export function Sidebar({
           <button
             type="button"
             className="pill-btn"
+            onClick={handleExportMarkdown}
+            disabled={!activeConv}
+            title="Download readable Markdown document (main thread + margin notes + sources)"
+          >
+            <FileText size={13} />
+            <span>Export MD</span>
+          </button>
+          <button
+            type="button"
+            className="pill-btn"
             onClick={handleExport}
             disabled={!activeConv}
             title="Download full ConversationTree as JSON"
           >
             <Download size={13} />
-            <span>Export JSON</span>
+            <span>JSON</span>
           </button>
           <button
             type="button"
@@ -222,7 +246,7 @@ export function Sidebar({
             title="Import an exported ConversationTree JSON file"
           >
             <Upload size={13} />
-            <span>Import JSON</span>
+            <span>Import</span>
           </button>
           <input
             ref={fileInputRef}

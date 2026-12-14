@@ -6,6 +6,7 @@ export interface StreamCompletionParams {
   reasoningEffort: ReasoningEffort;
   webSearch?: boolean;
   upstreamBaseUrl?: string;
+  apiKey?: string;
   signal?: AbortSignal;
   onDelta?: (delta: {
     contentDelta?: string;
@@ -49,10 +50,16 @@ interface RawSseChunk {
   };
 }
 
-export async function fetchAvailableModels(upstreamBaseUrl?: string): Promise<string[]> {
+export async function fetchAvailableModels(
+  upstreamBaseUrl?: string,
+  apiKey?: string,
+): Promise<string[]> {
   const headers: Record<string, string> = {};
   if (upstreamBaseUrl && upstreamBaseUrl.trim()) {
     headers['X-Upstream-Base-URL'] = upstreamBaseUrl.trim();
+  }
+  if (apiKey && apiKey.trim()) {
+    headers.Authorization = `Bearer ${apiKey.trim()}`;
   }
   const resp = await fetch('/api/v1/models', { headers });
   if (!resp.ok) {
@@ -91,6 +98,9 @@ export async function streamChatCompletion(
   };
   if (params.upstreamBaseUrl && params.upstreamBaseUrl.trim()) {
     headers['X-Upstream-Base-URL'] = params.upstreamBaseUrl.trim();
+  }
+  if (params.apiKey && params.apiKey.trim()) {
+    headers.Authorization = `Bearer ${params.apiKey.trim()}`;
   }
 
   let response: Response;

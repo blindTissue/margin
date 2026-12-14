@@ -18,9 +18,15 @@ export function clampInspectorWidth(width: number, viewportWidth?: number): numb
   return Math.round(Math.max(INSPECTOR_MIN_WIDTH, Math.min(effectiveMax, width)));
 }
 
+export const IS_DEMO_BUILD =
+  typeof import.meta !== 'undefined' &&
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_DEMO_MODE ===
+    'true';
+
 export interface AppSettings {
   upstreamBaseUrl: string;
   modelOverride: string;
+  apiKey: string;
   mockMode: boolean;
   theme: ThemePreference;
   inspectorWidth: number;
@@ -29,7 +35,8 @@ export interface AppSettings {
 export const DEFAULT_SETTINGS: AppSettings = {
   upstreamBaseUrl: 'http://localhost:30000/v1',
   modelOverride: '',
-  mockMode: false,
+  apiKey: '',
+  mockMode: IS_DEMO_BUILD,
   theme: 'system',
   inspectorWidth: INSPECTOR_DEFAULT_WIDTH,
 };
@@ -225,6 +232,7 @@ export function loadSettingsFromStorage(): AppSettings {
           ? parsed.upstreamBaseUrl
           : DEFAULT_SETTINGS.upstreamBaseUrl,
       modelOverride: typeof parsed.modelOverride === 'string' ? parsed.modelOverride : '',
+      apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
       mockMode: typeof parsed.mockMode === 'boolean' ? parsed.mockMode : DEFAULT_SETTINGS.mockMode,
       theme,
       inspectorWidth,
