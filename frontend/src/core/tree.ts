@@ -1016,6 +1016,84 @@ export function forkFromAssistantTurn(
   };
 }
 
+export type NodeNavigationTarget =
+  | { kind: 'root'; targetNodeId: NodeId; requiredMainNodeId: NodeId }
+  | { kind: 'main'; targetNodeId: NodeId; requiredMainNodeId: NodeId }
+  | { kind: 'side'; targetNodeId: NodeId; branchId: BranchId; requiredMainNodeId: NodeId };
+
+/**
+ * Classifies any node in ConversationTree as a root, main-path/forked-continuation,
+ * or non-promoted side-branch target, along with the ancestor node that must be on
+ * the active main path for it to be rendered.
+ */
+export function resolveNodeNavigation(
+  tree: ConversationTree,
+  targetNodeId: NodeId,
+): NodeNavigationTarget {
+  if (!tree.nodes[targetNodeId]) {
+    throw new Error(`Node ${targetNodeId} not found in conversation tree`);
+  }
+  if (targetNodeId === tree.rootId) {
+    return {
+      kind: 'root',
+      targetNodeId,
+      requiredMainNodeId: tree.rootId,
+    };
+  }
+
+  const path = getPathToNode(tree, targetNodeId);
+  for (const node of path) {
+    if (node.kind === 'side_opening') {
+      const branch = tree.sideBranches[node.id];
+      if (branch && branch.status !== 'promoted') {
+        return {
+          kind: 'side',
+          targetNodeId,
+          branchId: branch.id,
+          requiredMainNodeId: branch.anchorNodeId,
+        };
+      }
+    }
+  }
+
+  return {
+    kind: 'main',
+    targetNodeId,
+    requiredMainNodeId: targetNodeId,
+  };
+}
+
+/**
+ * Performs O(1) lossless pointer swaps along every fork point on [rootId .. requiredMainNodeId]
+ * so requiredMainNodeId lies on the active main path. Never mutates any TreeNode.
+ */
+export function switchMainPathToIncludeNode(
+  tree: ConversationTree,
+  requiredMainNodeId: NodeId,
+  now: number = Date.now(),
+): ConversationTree {
+  if (!tree.nodes[requiredMainNodeId]) {
+    throw new Error(`Node ${requiredMainNodeId} not found in conversation tree`);
+  }
+  if (requiredMainNodeId === tree.rootId) {
+    return tree;
+  }
+
+  const targetPath = getPathToNode(tree, requiredMainNodeId);
+  let current = tree;
+
+  for (let i = 0; i < targetPath.length - 1; i += 1) {
+    const forkNodeId = targetPath[i].id;
+    const desiredChildId = targetPath[i + 1].id;
+    const mainPath = getMainPath(current);
+    if (mainPath[i + 1]?.id !== desiredChildId) {
+      current = switchMainBranch(current, forkNodeId, desiredChildId, now);
+    }
+  }
+
+  return current;
+}
+
 export function getChildrenMap(tree: ConversationTree): Record<NodeId, TreeNode[]> {
   const map: Record<NodeId, TreeNode[]> = {};
   for (const node of Object.values(tree.nodes)) {

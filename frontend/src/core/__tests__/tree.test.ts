@@ -17,9 +17,11 @@ import {
   promoteToMain,
   regenerateAssistantTurn,
   renameConversation,
+  resolveNodeNavigation,
   setSideBranchStatus,
   startAssistantTurn,
   switchMainBranch,
+  switchMainPathToIncludeNode,
   updateStreamingAssistantNode,
 } from '../tree';
 import type { ConversationTree, TextAnchor, TreeNode } from '../types';
@@ -449,5 +451,61 @@ describe('Prefix-Tree Core Invariants', () => {
     const renamed = renameConversation(branched.tree, '  Radix Deep Dive  ', 2500);
     expect(renamed.title).toBe('Radix Deep Dive');
     expect(branched.tree.title).toBe('Explain RadixAttention');
+  });
+
+  it('resolveNodeNavigation and switchMainPathToIncludeNode handle root, nested inactive forks, and side branches on inactive branches losslessly', () => {
+    const { tree: baseTree, u1, r1, r2 } = buildTwoTurnMainTree();
+    // Add a side branch anchored on R_1
+    const side = createSideBranch(baseTree, r1.id, sampleAnchorA, 'Side question on R_1', 2000);
+    const sideReply = addFinalAssistantTurn(side.tree, {
+      parentId: side.openingNode.id,
+      branchId: side.branch.id,
+      content: 'Side reply on R_1.',
+      completionTokens: 10,
+      now: 2100,
+    });
+
+    // Fork U_1 at root so R_1 and its side branch become inactive
+    const rootFork = forkUserTurn(sideReply.tree, u1.id, 'Alternate opening prompt', 2200);
+    const altR1 = addFinalAssistantTurn(rootFork.tree, {
+      parentId: rootFork.node.id,
+      content: 'Alternate R_1 answer.',
+      completionTokens: 10,
+      now: 2300,
+    });
+
+    const t = altR1.tree;
+    expect(resolveNodeNavigation(t, t.rootId)).toEqual({
+      kind: 'root',
+      targetNodeId: t.rootId,
+      requiredMainNodeId: t.rootId,
+    });
+
+    // Side reply on inactive branch resolves to side target requiring R_1 on main path
+    const sideNav = resolveNodeNavigation(t, sideReply.node.id);
+    expect(sideNav).toEqual({
+      kind: 'side',
+      targetNodeId: sideReply.node.id,
+      branchId: side.branch.id,
+      requiredMainNodeId: r1.id,
+    });
+
+    // Auto-switching to include R_1 brings R_1 (and R_2 leaf) back onto main path while preserving altR1
+    const snapshotsBefore = Object.fromEntries(
+      Object.entries(t.nodes).map(([k, v]) => [k, JSON.stringify(v)]),
+    );
+    const switched = switchMainPathToIncludeNode(t, sideNav.requiredMainNodeId, 2400);
+    expect(getMainPath(switched).some((n) => n.id === r1.id)).toBe(true);
+    expect(switched.mainLeafId).toBe(r2.id);
+    expect(switched.lastLeafByChild[rootFork.node.id]).toBe(altR1.node.id);
+
+    // Zero mutations to any existing node
+    for (const [id, json] of Object.entries(snapshotsBefore)) {
+      expect(JSON.stringify(switched.nodes[id])).toBe(json);
+    }
+
+    // Clicking back to altR1 restores the alternate branch losslessly
+    const switchedBack = switchMainPathToIncludeNode(switched, altR1.node.id, 2500);
+    expect(switchedBack.mainLeafId).toBe(altR1.node.id);
   });
 });

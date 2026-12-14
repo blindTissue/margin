@@ -2643,6 +2643,42 @@ body,
   background: rgba(20, 27, 38, 0.72);
 }
 
+/* Click-to-jump spotlight pulse from Tree Inspector */
+.jump-highlight {
+  animation: jump-spotlight-pulse 1.5s ease-out;
+}
+
+.side-turn--jump-highlight {
+  border-radius: var(--radius-sm);
+  animation: jump-turn-tint 1.5s ease-out;
+}
+
+@keyframes jump-spotlight-pulse {
+  0% {
+    box-shadow: 0 0 0 3px var(--accent), 0 0 0 7px var(--accent-soft);
+    border-color: var(--accent);
+  }
+  70% {
+    box-shadow: 0 0 0 2px var(--accent), 0 0 0 5px var(--accent-soft);
+    border-color: var(--accent-border);
+  }
+  100% {
+    box-shadow: var(--shadow-sm);
+  }
+}
+
+@keyframes jump-turn-tint {
+  0% {
+    background-color: var(--accent-soft);
+  }
+  75% {
+    background-color: var(--accent-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
 @media (max-width: 820px) {
   .workspace-scroll {
     padding: 14px 14px 32px;

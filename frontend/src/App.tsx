@@ -12,7 +12,12 @@ import {
   saveSettingsToStorage,
   type AppSettings,
 } from './core/storage';
-import { computeConversationCacheStats, createId, getMainPath } from './core/tree';
+import {
+  computeConversationCacheStats,
+  createId,
+  getMainPath,
+  resolveNodeNavigation,
+} from './core/tree';
 import type {
   BranchId,
   ImageAttachment,
@@ -39,13 +44,26 @@ export function App() {
   const [lightboxImage, setLightboxImage] = useState<ImageAttachment | null>(null);
   const [mainReasoningEffort, setMainReasoningEffort] = useState<ReasoningEffort>('high');
 
+  const workspaceScrollRef = useRef<HTMLElement | null>(null);
   const workspaceGridRef = useRef<HTMLDivElement | null>(null);
   const mainDocumentRef = useRef<HTMLElement | null>(null);
   const marginRailRef = useRef<HTMLDivElement | null>(null);
   const nodeElementsRef = useRef<Map<NodeId, HTMLElement>>(new Map());
+  const jumpNonceRef = useRef(0);
   const [anchorTops, setAnchorTops] = useState<Record<string, number>>({});
   const [railCardTops, setRailCardTops] = useState<Record<string, number>>({});
   const [connectors, setConnectors] = useState<ConnectorCurve[]>([]);
+  const [revealBranchRequest, setRevealBranchRequest] = useState<{
+    nonce: number;
+    branchId: BranchId;
+  } | null>(null);
+  const [jumpRequest, setJumpRequest] = useState<{
+    nonce: number;
+    kind: 'root' | 'main' | 'side';
+    nodeId: NodeId;
+    branchId?: BranchId;
+  } | null>(null);
+  const [highlightedNodeId, setHighlightedNodeId] = useState<NodeId | null>(null);
 
   // Apply light / dark / system theme to <html data-theme="...">
   useEffect(() => {
@@ -114,6 +132,9 @@ export function App() {
     setFocusedBranchId(null);
     setHoveredBranchId(null);
     setMarginRailOpen(true);
+    setJumpRequest(null);
+    setRevealBranchRequest(null);
+    setHighlightedNodeId(null);
   }, [activeTree.id]);
 
   // Dismiss floating Comment popover or image lightbox on Escape
@@ -393,6 +414,88 @@ export function App() {
     setFocusedBranchId(branchId);
   }, []);
 
+  const handleJumpToNode = useCallback(
+    (nodeId: NodeId) => {
+      if (!activeTree.nodes[nodeId]) return;
+      const nav = resolveNodeNavigation(activeTree, nodeId);
+      const { blockedByStream } = conv.ensureNodeOnMainPath(nodeId);
+      if (blockedByStream) return;
+
+      jumpNonceRef.current += 1;
+      const nonce = jumpNonceRef.current;
+
+      if (nav.kind === 'side') {
+        setMarginRailOpen(true);
+        setFocusedBranchId(nav.branchId);
+        setRevealBranchRequest({ nonce, branchId: nav.branchId });
+      }
+
+      setJumpRequest({
+        nonce,
+        kind: nav.kind,
+        nodeId,
+        branchId: nav.kind === 'side' ? nav.branchId : undefined,
+      });
+    },
+    [activeTree, conv],
+  );
+
+  // Execute smooth scroll + ~1.5s spotlight pulse after React commits any branch switch / card reveal
+  useEffect(() => {
+    if (!jumpRequest) return;
+
+    let raf1: number | null = null;
+    let raf2: number | null = null;
+    let clearTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const performJump = () => {
+      if (jumpRequest.kind === 'root') {
+        const scroller = workspaceScrollRef.current;
+        if (scroller && typeof scroller.scrollTo === 'function') {
+          scroller.scrollTo({ top: 0, behavior: 'smooth' });
+        } else if (scroller) {
+          scroller.scrollTop = 0;
+        }
+        const firstTurn = mainDocumentRef.current?.querySelector(
+          '[data-node-id]',
+        ) as HTMLElement | null;
+        const firstId = firstTurn?.getAttribute('data-node-id') ?? null;
+        setHighlightedNodeId(firstId);
+      } else {
+        const selectorId = jumpRequest.nodeId.replace(/"/g, '\\"');
+        let targetEl = document.querySelector(`[data-node-id="${selectorId}"]`) as HTMLElement | null;
+        if (!targetEl && jumpRequest.branchId) {
+          const branchSel = jumpRequest.branchId.replace(/"/g, '\\"');
+          targetEl = document.querySelector(`[data-branch-id="${branchSel}"]`) as HTMLElement | null;
+        }
+        if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+          targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        setHighlightedNodeId(jumpRequest.nodeId);
+      }
+
+      clearTimer = setTimeout(() => {
+        setHighlightedNodeId((prev) =>
+          prev === jumpRequest.nodeId || jumpRequest.kind === 'root' ? null : prev,
+        );
+      }, 1600);
+    };
+
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(performJump);
+      });
+    } else {
+      performJump();
+    }
+
+    return () => {
+      if (raf1 !== null) window.cancelAnimationFrame(raf1);
+      if (raf2 !== null) window.cancelAnimationFrame(raf2);
+      if (clearTimer !== null) clearTimeout(clearTimer);
+    };
+  }, [jumpRequest]);
+
   const handleStartCommentFromSelection = useCallback(() => {
     if (!selectionPopover) return;
     setMarginRailOpen(true);
@@ -493,6 +596,7 @@ export function App() {
         />
 
         <main
+          ref={workspaceScrollRef}
           className="workspace-scroll"
           onScroll={() => {
             if (selectionPopover) setSelectionPopover(null);
@@ -509,6 +613,7 @@ export function App() {
               draftComments={visibleDrafts}
               focusedBranchId={focusedBranchId}
               hoveredBranchId={hoveredBranchId}
+              highlightedNodeId={highlightedNodeId}
               isMainStreaming={conv.isBranchStreaming('main')}
               mockMode={settings.mockMode}
               mainReasoningEffort={mainReasoningEffort}
@@ -555,6 +660,8 @@ export function App() {
                 onPromote={conv.promoteBranch}
                 onPreviewImage={setLightboxImage}
                 onComputedTopsChange={handleComputedTopsChange}
+                revealBranchRequest={revealBranchRequest}
+                highlightedNodeId={highlightedNodeId}
               />
             )}
           </div>
@@ -566,6 +673,7 @@ export function App() {
           onClose={() => setInspectorOpen(false)}
           onSwitchForkBranch={conv.switchForkBranch}
           onFocusBranch={handleFocusBranch}
+          onSelectNode={handleJumpToNode}
         />
       </div>
 

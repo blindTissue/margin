@@ -20,12 +20,15 @@ import {
   forkFromAssistantTurn,
   forkUserTurn,
   getLastAssistantInSideBranch,
+  getMainPath,
   promoteToMain,
   regenerateAssistantTurn,
   renameConversation,
+  resolveNodeNavigation,
   setSideBranchStatus,
   startAssistantTurn,
   switchMainBranch,
+  switchMainPathToIncludeNode,
   updateStreamingAssistantNode,
 } from '../core/tree';
 import type {
@@ -402,6 +405,33 @@ export function useConversations(options: UseConversationsOptions) {
     [updateTreeById],
   );
 
+  const ensureNodeOnMainPath = useCallback(
+    (targetNodeId: NodeId): { switched: boolean; blockedByStream: boolean } => {
+      const treeId = activeIdRef.current;
+      const tree = getTreeById(treeId);
+      if (!tree || !tree.nodes[targetNodeId]) {
+        return { switched: false, blockedByStream: false };
+      }
+
+      const nav = resolveNodeNavigation(tree, targetNodeId);
+      const alreadyOnMain = getMainPath(tree).some((n) => n.id === nav.requiredMainNodeId);
+      if (alreadyOnMain) {
+        return { switched: false, blockedByStream: false };
+      }
+
+      const key = streamKeyFor(treeId, 'main');
+      if (controllersRef.current.has(key)) {
+        return { switched: false, blockedByStream: true };
+      }
+
+      updateTreeById(treeId, (curr) =>
+        switchMainPathToIncludeNode(curr, nav.requiredMainNodeId),
+      );
+      return { switched: true, blockedByStream: false };
+    },
+    [getTreeById, updateTreeById],
+  );
+
   const editAndForkUserMessage = useCallback(
     async (
       targetUserNodeId: NodeId,
@@ -574,6 +604,7 @@ export function useConversations(options: UseConversationsOptions) {
     commitMerge,
     promoteBranch,
     switchForkBranch,
+    ensureNodeOnMainPath,
     editAndForkUserMessage,
     regenerateAssistantMessage,
     branchFromAssistantMessage,

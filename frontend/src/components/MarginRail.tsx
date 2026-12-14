@@ -530,6 +530,8 @@ interface MarginRailProps {
   onPromote: (branchId: BranchId) => void;
   onPreviewImage?: (img: ImageAttachment) => void;
   onComputedTopsChange?: (tops: Record<string, number>) => void;
+  revealBranchRequest?: { nonce: number; branchId: BranchId } | null;
+  highlightedNodeId?: NodeId | null;
 }
 
 type MarginStatusFilter = 'all' | 'open' | 'resolved' | 'merged';
@@ -556,6 +558,8 @@ export function MarginRail({
   onPromote,
   onPreviewImage,
   onComputedTopsChange,
+  revealBranchRequest = null,
+  highlightedNodeId = null,
 }: MarginRailProps) {
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const [cardHeights, setCardHeights] = useState<Record<string, number>>({});
@@ -576,6 +580,15 @@ export function MarginRail({
     if (statusFilter === 'merged' && mergedCount === 0) setStatusFilter('all');
     if (statusFilter === 'open' && openCount === 0 && totalCount > 0) setStatusFilter('all');
   }, [statusFilter, openCount, resolvedCount, mergedCount, totalCount]);
+
+  // Reset status filter when a tree-inspector jump explicitly reveals a filtered-out branch
+  useEffect(() => {
+    if (!revealBranchRequest || statusFilter === 'all') return;
+    const target = visibleBranches.find((b) => b.id === revealBranchRequest.branchId);
+    if (target && target.status !== statusFilter) {
+      setStatusFilter('all');
+    }
+  }, [revealBranchRequest, statusFilter, visibleBranches]);
 
   const filteredBranches = visibleBranches.filter((b) => {
     if (statusFilter === 'all') return true;
@@ -851,6 +864,12 @@ export function MarginRail({
                   mainReasoningEffort={mainReasoningEffort}
                   isStreaming={isBranchStreaming(item.branch.id)}
                   collapseControl={collapseControl}
+                  expandNonce={
+                    revealBranchRequest && revealBranchRequest.branchId === item.branch.id
+                      ? revealBranchRequest.nonce
+                      : 0
+                  }
+                  highlightedNodeId={highlightedNodeId}
                   onFocus={onFocusBranch}
                   onHover={onHoverBranch}
                   onSendFollowUp={onSendFollowUp}

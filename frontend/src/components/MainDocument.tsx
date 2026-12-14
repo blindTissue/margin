@@ -54,6 +54,7 @@ interface MainDocumentProps {
   draftComments?: DraftCommentState[];
   focusedBranchId: BranchId | null;
   hoveredBranchId: BranchId | null;
+  highlightedNodeId?: NodeId | null;
   isMainStreaming: boolean;
   mockMode: boolean;
   mainReasoningEffort: ReasoningEffort;
@@ -285,6 +286,7 @@ export function MainDocument({
   draftComments = EMPTY_DRAFTS,
   focusedBranchId,
   hoveredBranchId,
+  highlightedNodeId = null,
   isMainStreaming,
   mockMode,
   mainReasoningEffort,
@@ -501,7 +503,11 @@ export function MainDocument({
               const meta = node.mergeMeta;
               const takeawayOnly = node.content.replace(/^\[Side-note takeaway on "[^"]*"\]:\s*/, '');
               return (
-                <div key={node.id} className="merge-timeline-card" data-node-id={node.id}>
+                <div
+                  key={node.id}
+                  className={`merge-timeline-card ${highlightedNodeId === node.id ? 'jump-highlight' : ''}`}
+                  data-node-id={node.id}
+                >
                   <div className="merge-timeline-header">
                     <span className="merge-timeline-title">
                       <GitMerge size={13} />
@@ -533,7 +539,11 @@ export function MainDocument({
                 : node.content;
               const isEditing = editingUserNodeId === node.id;
               return (
-                <div key={node.id} className="doc-turn doc-turn--user" data-node-id={node.id}>
+                <div
+                  key={node.id}
+                  className={`doc-turn doc-turn--user ${highlightedNodeId === node.id ? 'jump-highlight' : ''}`}
+                  data-node-id={node.id}
+                >
                   <div className="doc-turn-meta">
                     <div className="doc-turn-meta-left">
                       <span className="role-label">You</span>
@@ -702,7 +712,7 @@ export function MainDocument({
               <article
                 key={node.id}
                 ref={(el) => registerNodeElement(node.id, el)}
-                className="doc-turn doc-turn--assistant"
+                className={`doc-turn doc-turn--assistant ${highlightedNodeId === node.id ? 'jump-highlight' : ''}`}
                 data-node-id={node.id}
               >
                 <div className="doc-turn-meta">

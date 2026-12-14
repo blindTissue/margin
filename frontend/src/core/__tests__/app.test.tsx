@@ -604,4 +604,79 @@ describe('margin-chat Mock Mode End-to-End UI Flow', () => {
     expect(within(sidebar).getByText('Prefix Cache Deep Dive')).toBeInTheDocument();
     expect(within(sidebar).queryByText('New Conversation')).not.toBeInTheDocument();
   });
+
+  it('jumps to clicked Prefix Tree Inspector nodes, reveals collapsed/filtered side cards, and auto-switches inactive branches', async () => {
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    render(<App />);
+
+    // Load Demo Thread in Mock mode
+    fireEvent.click(screen.getByRole('button', { name: /Mock/i }));
+    fireEvent.click(screen.getAllByRole('button', { name: /Load Demo Thread/i })[0]);
+    expect(await screen.findByRole('heading', { level: 3 })).toBeInTheDocument();
+
+    // Resolve the pre-seeded side card (collapses it) and close the Margin Rail
+    const marginRail = screen.getByLabelText('Margin comments');
+    fireEvent.click(within(marginRail).getByRole('button', { name: /^Resolve$/i }));
+    expect(within(marginRail).getByText(/^Resolved$/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Notes \(1\)/i }));
+    expect(screen.queryByLabelText('Margin comments')).not.toBeInTheDocument();
+
+    // Open Tree Inspector
+    fireEvent.click(screen.getByRole('button', { name: /Tree Inspector/i }));
+    const inspector = screen.getByLabelText('Tree and Prompt Inspector');
+
+    // 1. Clicking the resolved side-branch reply reopens Margin Rail, expands card (keeping Resolved status), and scrolls to it
+    scrollIntoViewMock.mockClear();
+    const sideReplyRow = within(inspector).getByRole('button', {
+      name: /When `CSS\.highlights` is unavailable/i,
+    });
+    fireEvent.click(sideReplyRow);
+
+    await waitFor(() => {
+      const reopenedRail = screen.getByLabelText('Margin comments');
+      // Card expanded to show full side question while keeping "resolved" badge intact
+      expect(
+        within(reopenedRail).getByText(/What happens in browsers without CSS\.highlights support\?/i),
+      ).toBeInTheDocument();
+      expect(within(reopenedRail).getByText(/^resolved$/i)).toBeInTheDocument();
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+    });
+
+    // 2. Regenerate R_1 so original R_1 becomes inactive (Version 2 / 2 active)
+    fireEvent.click(screen.getByRole('button', { name: /^Regenerate$/i }));
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Version 2 \/ 2/i)).toBeInTheDocument();
+        expect(screen.queryByText(/Streaming…/i)).not.toBeInTheDocument();
+      },
+      { timeout: 6000 },
+    );
+
+    // Clicking the inactive original R_1 row in Tree Inspector auto-switches back to Version 1 / 2 and keeps Inspector open
+    scrollIntoViewMock.mockClear();
+    const origR1Row = within(inspector).getByRole('button', {
+      name: /R: ### How `margin-chat` Preserves/i,
+    });
+    fireEvent.click(origR1Row);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Version 1 \/ 2/i)).toBeInTheDocument();
+      const mainDoc = screen.getByLabelText('Main conversation document');
+      expect(within(mainDoc).getByText(/immutable prefix tree/i)).toBeInTheDocument();
+      expect(screen.getByText(/Prefix Tree & Prompt Inspector/i)).toBeInTheDocument();
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+    });
+
+    // 3. Clicking System Prompt (Root) scrolls workspace to top
+    const scroller = document.querySelector('.workspace-scroll') as HTMLElement;
+    const scrollToMock = vi.fn();
+    scroller.scrollTo = scrollToMock;
+    fireEvent.click(within(inspector).getByRole('button', { name: /System Prompt \(Root\)/i }));
+
+    await waitFor(() => {
+      expect(scrollToMock).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
+    });
+  }, 15000);
 });

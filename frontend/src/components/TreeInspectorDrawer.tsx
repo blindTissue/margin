@@ -17,6 +17,7 @@ interface TreeInspectorDrawerProps {
   onClose: () => void;
   onSwitchForkBranch?: (forkNodeId: NodeId, targetChildId: NodeId) => void;
   onFocusBranch?: (branchId: BranchId) => void;
+  onSelectNode?: (nodeId: NodeId) => void;
 }
 
 export function TreeInspectorDrawer({
@@ -25,6 +26,7 @@ export function TreeInspectorDrawer({
   onClose,
   onSwitchForkBranch,
   onFocusBranch,
+  onSelectNode,
 }: TreeInspectorDrawerProps) {
   const [selectedNodeId, setSelectedNodeId] = useState<NodeId>(tree.mainLeafId);
   const [copied, setCopied] = useState(false);
@@ -160,7 +162,11 @@ export function TreeInspectorDrawer({
           type="button"
           className={`tree-node-btn ${isSelected ? 'tree-node-btn--selected' : ''} ${isMain ? 'tree-node-btn--main' : 'tree-node-btn--side'}`}
           style={{ paddingLeft: `${10 + depth * 16}px` }}
-          onClick={() => setSelectedNodeId(node.id)}
+          title="Inspect buildPrompt JSON and jump to this node"
+          onClick={() => {
+            setSelectedNodeId(node.id);
+            onSelectNode?.(node.id);
+          }}
         >
           <span className={`tree-dot tree-dot--${node.role} tree-dot--${node.kind}`} />
           <span className="tree-node-text">{renderNodeLabel(node)}</span>

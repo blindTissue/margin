@@ -59,6 +59,8 @@ interface SideBranchCardProps {
   onPromote: (branchId: BranchId) => void;
   onPreviewImage?: (img: ImageAttachment) => void;
   collapseControl?: { version: number; collapsed: boolean } | null;
+  expandNonce?: number;
+  highlightedNodeId?: string | null;
 }
 
 export function SideBranchCard({
@@ -78,6 +80,8 @@ export function SideBranchCard({
   onPromote,
   onPreviewImage,
   collapseControl = null,
+  expandNonce = 0,
+  highlightedNodeId = null,
 }: SideBranchCardProps) {
   const [followUp, setFollowUp] = useState('');
   const [followUpImages, setFollowUpImages] = useState<ImageAttachment[]>([]);
@@ -89,6 +93,7 @@ export function SideBranchCard({
   );
   const prevStatusRef = useRef(branch.status);
   const lastCollapseVersionRef = useRef(0);
+  const lastExpandNonceRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -97,6 +102,13 @@ export function SideBranchCard({
       setCollapsed(collapseControl.collapsed);
     }
   }, [collapseControl]);
+
+  useEffect(() => {
+    if (expandNonce > 0 && expandNonce !== lastExpandNonceRef.current) {
+      lastExpandNonceRef.current = expandNonce;
+      setCollapsed(false);
+    }
+  }, [expandNonce]);
 
   useEffect(() => {
     if (prevStatusRef.current !== branch.status) {
@@ -209,9 +221,15 @@ export function SideBranchCard({
     );
   }
 
+  const isCardHighlighted =
+    highlightedNodeId !== null &&
+    (highlightedNodeId === branch.id ||
+      highlightedNodeId === branch.openingNodeId ||
+      branchNodes.some((n) => n.id === highlightedNodeId));
+
   return (
     <article
-      className={`margin-card margin-card--${branch.status} ${focused ? 'margin-card--focused' : ''} ${hovered ? 'margin-card--hovered' : ''}`}
+      className={`margin-card margin-card--${branch.status} ${focused ? 'margin-card--focused' : ''} ${hovered ? 'margin-card--hovered' : ''} ${isCardHighlighted ? 'jump-highlight' : ''}`}
       onClick={() => onFocus(branch.id)}
       onMouseEnter={() => onHover(branch.id)}
       onMouseLeave={() => onHover(null)}
@@ -246,7 +264,11 @@ export function SideBranchCard({
                 ? extractSideOpeningQuestion(node.content)
                 : node.content;
             return (
-              <div key={node.id} className="side-turn side-turn--user">
+              <div
+                key={node.id}
+                className={`side-turn side-turn--user ${highlightedNodeId === node.id ? 'side-turn--jump-highlight' : ''}`}
+                data-node-id={node.id}
+              >
                 <div className="side-turn-label">You</div>
                 {node.images && node.images.length > 0 && (
                   <div className="message-images message-images--compact">
@@ -272,7 +294,11 @@ export function SideBranchCard({
           }
 
           return (
-            <div key={node.id} className="side-turn side-turn--assistant">
+            <div
+              key={node.id}
+              className={`side-turn side-turn--assistant ${highlightedNodeId === node.id ? 'side-turn--jump-highlight' : ''}`}
+              data-node-id={node.id}
+            >
               <ThinkingBlock
                 reasoningContent={node.reasoningContent}
                 isStreaming={node.status === 'streaming'}
