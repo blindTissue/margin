@@ -1,0 +1,406 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
+import { HeaderBar } from './components/HeaderBar';
+import { MainDocument, type SelectionPopoverState } from './components/MainDocument';
+import { MarginRail, type DraftCommentState } from './components/MarginRail';
+import { Sidebar } from './components/Sidebar';
+import { TreeInspectorDrawer } from './components/TreeInspectorDrawer';
+import { resolveAnchorToRange } from './core/anchor';
+import {
+  loadSettingsFromStorage,
+  saveSettingsToStorage,
+  type AppSettings,
+} from './core/storage';
+import { createId, getMainPath } from './core/tree';
+import type {
+  BranchId,
+  ImageAttachment,
+  NodeId,
+  ReasoningEffort,
+  SideBranchMeta,
+  TextAnchor,
+} from './core/types';
+import { useConversations } from './hooks/useConversations';
+import { useSglangConnection } from './hooks/useSglangConnection';
+
+export function App() {
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettingsFromStorage());
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+
+  const [focusedBranchId, setFocusedBranchId] = useState<BranchId | null>(null);
+  const [hoveredBranchId, setHoveredBranchId] = useState<BranchId | null>(null);
+  const [selectionPopover, setSelectionPopover] = useState<SelectionPopoverState | null>(null);
+  const [draftComments, setDraftComments] = useState<DraftCommentState[]>([]);
+  const [lightboxImage, setLightboxImage] = useState<ImageAttachment | null>(null);
+  const [mainReasoningEffort, setMainReasoningEffort] = useState<ReasoningEffort>('high');
+
+  const workspaceGridRef = useRef<HTMLDivElement | null>(null);
+  const mainDocumentRef = useRef<HTMLElement | null>(null);
+  const marginRailRef = useRef<HTMLElement | null>(null);
+  const nodeElementsRef = useRef<Map<NodeId, HTMLElement>>(new Map());
+  const [anchorTops, setAnchorTops] = useState<Record<string, number>>({});
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveSettingsToStorage(next);
+      return next;
+    });
+  }, []);
+
+  const connection = useSglangConnection({
+    upstreamBaseUrl: settings.upstreamBaseUrl,
+    modelOverride: settings.modelOverride,
+    mockMode: settings.mockMode,
+  });
+
+  const conv = useConversations({
+    mockMode: settings.mockMode,
+    upstreamBaseUrl: settings.upstreamBaseUrl,
+    activeModel: connection.activeModel,
+  });
+
+  const activeTree = conv.activeTree;
+
+  // Reset transient UI selection when switching conversations
+  useEffect(() => {
+    setSelectionPopover(null);
+    setDraftComments([]);
+    setFocusedBranchId(null);
+    setHoveredBranchId(null);
+  }, [activeTree.id]);
+
+  // Dismiss floating Comment popover or image lightbox on Escape
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectionPopover(null);
+        setLightboxImage(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const mainPathIds = useMemo(
+    () => new Set(getMainPath(activeTree).map((n) => n.id)),
+    [activeTree],
+  );
+
+  // Side branches anchored on the active main path (excluding promoted main continuations)
+  const visibleBranches = useMemo(() => {
+    return Object.values(activeTree.sideBranches).filter(
+      (b) =>
+        mainPathIds.has(b.anchorNodeId) &&
+        !mainPathIds.has(b.openingNodeId) &&
+        b.status !== 'promoted',
+    );
+  }, [activeTree.sideBranches, mainPathIds]);
+
+  const visibleDrafts = useMemo(
+    () => draftComments.filter((d) => mainPathIds.has(d.anchorNodeId)),
+    [draftComments, mainPathIds],
+  );
+
+  const visibleBranchesByNode = useMemo(() => {
+    const map: Record<NodeId, SideBranchMeta[]> = {};
+    for (const branch of visibleBranches) {
+      if (!map[branch.anchorNodeId]) map[branch.anchorNodeId] = [];
+      map[branch.anchorNodeId].push(branch);
+    }
+    return map;
+  }, [visibleBranches]);
+
+  const measureAnchorTops = useCallback(() => {
+    const originEl = marginRailRef.current ?? workspaceGridRef.current;
+    if (!originEl) return;
+    const originRect = originEl.getBoundingClientRect();
+    const next: Record<string, number> = {};
+
+    const measureRangeTop = (nodeEl: HTMLElement, anchor: TextAnchor): number | null => {
+      const markdownEl =
+        (nodeEl.querySelector('.markdown-body') as HTMLElement | null) ?? nodeEl;
+      const range = resolveAnchorToRange(markdownEl, anchor);
+      if (!range) return null;
+      const rawRects =
+        typeof range.getClientRects === 'function' ? Array.from(range.getClientRects()) : [];
+      const validRects = rawRects.filter((r) => r.width > 0 && r.height > 0);
+      const firstRect =
+        validRects.length > 0
+          ? validRects.reduce((min, r) => (r.top < min.top ? r : min), validRects[0])
+          : typeof range.getBoundingClientRect === 'function'
+            ? range.getBoundingClientRect()
+            : null;
+      if (!firstRect || (firstRect.height === 0 && firstRect.width === 0)) {
+        return null;
+      }
+      return Math.max(0, Math.round(firstRect.top - originRect.top));
+    };
+
+    for (const [nodeId, el] of nodeElementsRef.current.entries()) {
+      const rect = el.getBoundingClientRect();
+      next[nodeId] = Math.max(0, Math.round(rect.top - originRect.top));
+    }
+
+    for (const branch of visibleBranches) {
+      const nodeEl = nodeElementsRef.current.get(branch.anchorNodeId);
+      const anchor = activeTree.nodes[branch.openingNodeId]?.anchor;
+      if (nodeEl && anchor) {
+        const rangeTop = measureRangeTop(nodeEl, anchor);
+        if (rangeTop !== null) {
+          next[branch.id] = rangeTop;
+          continue;
+        }
+      }
+      if (branch.anchorNodeId in next) {
+        next[branch.id] = next[branch.anchorNodeId];
+      }
+    }
+
+    for (const draft of visibleDrafts) {
+      const nodeEl = nodeElementsRef.current.get(draft.anchorNodeId);
+      const rangeTop = nodeEl ? measureRangeTop(nodeEl, draft.anchor) : null;
+      if (rangeTop !== null) {
+        next[draft.id] = rangeTop;
+      } else if (draft.initialTop != null) {
+        next[draft.id] = draft.initialTop;
+      } else if (draft.anchorNodeId in next) {
+        next[draft.id] = next[draft.anchorNodeId];
+      }
+    }
+
+    setAnchorTops((prev) => {
+      const prevKeys = Object.keys(prev);
+      const nextKeys = Object.keys(next);
+      if (prevKeys.length === nextKeys.length && nextKeys.every((k) => prev[k] === next[k])) {
+        return prev;
+      }
+      return next;
+    });
+  }, [activeTree.nodes, visibleBranches, visibleDrafts]);
+
+  const registerNodeElement = useCallback(
+    (nodeId: NodeId, el: HTMLElement | null) => {
+      if (el) {
+        nodeElementsRef.current.set(nodeId, el);
+      } else {
+        nodeElementsRef.current.delete(nodeId);
+      }
+    },
+    [],
+  );
+
+  useLayoutEffect(() => {
+    measureAnchorTops();
+    const rafId =
+      typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame(() => measureAnchorTops())
+        : null;
+
+    const onResize = () => measureAnchorTops();
+    window.addEventListener('resize', onResize);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => measureAnchorTops());
+      if (workspaceGridRef.current) {
+        ro.observe(workspaceGridRef.current);
+      }
+      if (mainDocumentRef.current) {
+        ro.observe(mainDocumentRef.current);
+      }
+      for (const el of nodeElementsRef.current.values()) {
+        ro.observe(el);
+      }
+    }
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', onResize);
+      ro?.disconnect();
+    };
+  }, [activeTree, visibleBranches, visibleDrafts, sidebarOpen, inspectorOpen, measureAnchorTops]);
+
+  const handleStartCommentFromSelection = useCallback(() => {
+    if (!selectionPopover) return;
+    const originEl = marginRailRef.current ?? workspaceGridRef.current;
+    const initialTop = originEl
+      ? Math.max(0, Math.round(selectionPopover.clientRect.top - originEl.getBoundingClientRect().top))
+      : undefined;
+
+    const existing = draftComments.find(
+      (d) =>
+        d.anchorNodeId === selectionPopover.anchorNodeId &&
+        d.anchor.textStart === selectionPopover.anchor.textStart &&
+        d.anchor.textEnd === selectionPopover.anchor.textEnd,
+    );
+
+    if (existing) {
+      setFocusedBranchId(existing.id);
+    } else {
+      const newDraft: DraftCommentState = {
+        id: createId('draft'),
+        anchorNodeId: selectionPopover.anchorNodeId,
+        anchor: selectionPopover.anchor,
+        initialTop,
+        createdAt: Date.now(),
+      };
+      setDraftComments((prev) => [...prev, newDraft]);
+      setFocusedBranchId(newDraft.id);
+    }
+
+    setSelectionPopover(null);
+    window.getSelection()?.removeAllRanges();
+  }, [draftComments, selectionPopover]);
+
+  const handleSubmitDraft = useCallback(
+    async (
+      draftId: string,
+      anchorNodeId: NodeId,
+      anchor: TextAnchor,
+      question: string,
+      effort: ReasoningEffort,
+      images?: ImageAttachment[],
+    ) => {
+      setDraftComments((prev) => prev.filter((d) => d.id !== draftId));
+      setHoveredBranchId((prev) => (prev === draftId ? null : prev));
+      const newBranchId = await conv.openSideBranch(anchorNodeId, anchor, question, effort, images);
+      if (newBranchId) {
+        setFocusedBranchId(newBranchId);
+      } else {
+        setFocusedBranchId((prev) => (prev === draftId ? null : prev));
+      }
+    },
+    [conv],
+  );
+
+  const handleCancelDraft = useCallback((draftId: string) => {
+    setDraftComments((prev) => prev.filter((d) => d.id !== draftId));
+    setFocusedBranchId((prev) => (prev === draftId ? null : prev));
+    setHoveredBranchId((prev) => (prev === draftId ? null : prev));
+  }, []);
+
+  const handleLoadDemoThread = useCallback(() => {
+    if (!settings.mockMode) {
+      updateSettings({ mockMode: true });
+    }
+    conv.loadDemoThread();
+  }, [conv, settings.mockMode, updateSettings]);
+
+  return (
+    <div className="app-shell">
+      <HeaderBar
+        title={activeTree.title}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((p) => !p)}
+        inspectorOpen={inspectorOpen}
+        onToggleInspector={() => setInspectorOpen((p) => !p)}
+        settings={settings}
+        onUpdateSettings={updateSettings}
+        connection={connection}
+        onLoadDemoThread={handleLoadDemoThread}
+      />
+
+      <div className="app-body">
+        <Sidebar
+          open={sidebarOpen}
+          conversations={conv.conversations}
+          activeId={activeTree.id}
+          onSelect={conv.setActiveId}
+          onNewChat={conv.createNewChat}
+          onDelete={conv.deleteChat}
+          onImportJson={conv.importChatFromJson}
+        />
+
+        <main
+          className="workspace-scroll"
+          onScroll={() => {
+            if (selectionPopover) setSelectionPopover(null);
+          }}
+        >
+          <div className="workspace-grid" ref={workspaceGridRef}>
+            <MainDocument
+              tree={activeTree}
+              visibleBranchesByNode={visibleBranchesByNode}
+              draftComments={visibleDrafts}
+              focusedBranchId={focusedBranchId}
+              hoveredBranchId={hoveredBranchId}
+              isMainStreaming={conv.isBranchStreaming('main')}
+              mockMode={settings.mockMode}
+              mainReasoningEffort={mainReasoningEffort}
+              onChangeMainReasoningEffort={setMainReasoningEffort}
+              selectionPopover={selectionPopover}
+              onSelectAnchor={setSelectionPopover}
+              onStartCommentFromSelection={handleStartCommentFromSelection}
+              onDismissSelection={() => setSelectionPopover(null)}
+              onFocusBranch={setFocusedBranchId}
+              onHoverBranch={setHoveredBranchId}
+              onSendMain={conv.sendMainMessage}
+              onStopMain={() => conv.stopStream('main')}
+              onSwitchForkBranch={conv.switchForkBranch}
+              onLoadDemoThread={handleLoadDemoThread}
+              registerNodeElement={registerNodeElement}
+              documentRef={mainDocumentRef}
+              onContentLayoutChange={measureAnchorTops}
+              onPreviewImage={setLightboxImage}
+            />
+
+            <MarginRail
+              tree={activeTree}
+              visibleBranches={visibleBranches}
+              anchorTops={anchorTops}
+              draftComments={visibleDrafts}
+              focusedBranchId={focusedBranchId}
+              hoveredBranchId={hoveredBranchId}
+              mainReasoningEffort={mainReasoningEffort}
+              railRef={marginRailRef}
+              isBranchStreaming={conv.isBranchStreaming}
+              onSubmitDraft={handleSubmitDraft}
+              onCancelDraft={handleCancelDraft}
+              onFocusBranch={setFocusedBranchId}
+              onHoverBranch={setHoveredBranchId}
+              onSendFollowUp={conv.sendSideFollowUp}
+              onStopStream={conv.stopStream}
+              onToggleResolve={conv.toggleResolveBranch}
+              onPrepareMerge={conv.prepareMergePreview}
+              onCommitMerge={conv.commitMerge}
+              onPromote={conv.promoteBranch}
+              onPreviewImage={setLightboxImage}
+            />
+          </div>
+        </main>
+
+        <TreeInspectorDrawer
+          open={inspectorOpen}
+          tree={activeTree}
+          onClose={() => setInspectorOpen(false)}
+        />
+      </div>
+
+      {lightboxImage && (
+        <div
+          className="image-lightbox-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxImage.name}
+          onClick={() => setLightboxImage(null)}
+        >
+          <div className="image-lightbox-content" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="image-lightbox-close"
+              onClick={() => setLightboxImage(null)}
+              aria-label="Close image preview"
+            >
+              <X size={18} />
+            </button>
+            <img src={lightboxImage.dataUrl} alt={lightboxImage.name} />
+            <div className="image-lightbox-caption">{lightboxImage.name}</div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

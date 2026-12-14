@@ -1,0 +1,760 @@
+import type {
+  BranchId,
+  ChatContentPart,
+  ChatMessage,
+  ConversationTree,
+  ImageAttachment,
+  MergeMeta,
+  NodeId,
+  SideBranchMeta,
+  TextAnchor,
+  TreeNode,
+  TurnTelemetry,
+} from './types';
+
+export const DEFAULT_SYSTEM_PROMPT =
+  'You are a clear, thorough, and precise technical assistant. Format explanations cleanly using Markdown when helpful.';
+
+export const MERGE_CONDENSE_THRESHOLD = 150;
+
+export const CONDENSE_PROMPT =
+  'Distill the key conclusion from this side-comment discussion into a concise 1–2 sentence takeaway that can be appended to the main conversation. Return only the takeaway sentences with no preamble.';
+
+const SIDE_QUESTION_MARKER = '\n\nQuestion:\n';
+
+let idCounter = 0;
+
+export function createId(prefix: string): string {
+  idCounter += 1;
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID().slice(0, 8)}_${idCounter}`;
+  }
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}_${idCounter}`;
+}
+
+function freezeNode(node: TreeNode): TreeNode {
+  if (node.status === 'streaming') {
+    return node;
+  }
+  if (node.anchor) {
+    Object.freeze(node.anchor);
+  }
+  if (node.images) {
+    for (const img of node.images) {
+      Object.freeze(img);
+    }
+    Object.freeze(node.images);
+  }
+  if (node.telemetry) {
+    Object.freeze(node.telemetry);
+  }
+  if (node.mergeMeta) {
+    Object.freeze(node.mergeMeta);
+  }
+  return Object.freeze(node);
+}
+
+export function createConversationTree(options?: {
+  id?: string;
+  title?: string;
+  systemPrompt?: string;
+  now?: number;
+}): ConversationTree {
+  const now = options?.now ?? Date.now();
+  const rootId = createId('root');
+  const rootNode = freezeNode({
+    id: rootId,
+    parentId: null,
+    role: 'system',
+    kind: 'system',
+    content: options?.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
+    status: 'final',
+    createdAt: now,
+  });
+
+  return {
+    id: options?.id ?? createId('conv'),
+    title: options?.title ?? 'New Conversation',
+    createdAt: now,
+    updatedAt: now,
+    rootId,
+    mainLeafId: rootId,
+    nodes: { [rootId]: rootNode },
+    sideBranches: {},
+    lastLeafByChild: {},
+  };
+}
+
+export function getPathToNode(tree: ConversationTree, leafId: NodeId): TreeNode[] {
+  const path: TreeNode[] = [];
+  const visited = new Set<NodeId>();
+  let currentId: NodeId | null = leafId;
+
+  while (currentId !== null) {
+    if (visited.has(currentId)) {
+      throw new Error(`Cycle detected in conversation tree at node ${currentId}`);
+    }
+    visited.add(currentId);
+    const node: TreeNode | undefined = tree.nodes[currentId];
+    if (!node) {
+      throw new Error(`Node ${currentId} not found in conversation tree`);
+    }
+    path.push(node);
+    currentId = node.parentId;
+  }
+
+  path.reverse();
+  if (path.length === 0 || path[0].id !== tree.rootId) {
+    throw new Error(`Path to ${leafId} does not originate at rootId ${tree.rootId}`);
+  }
+  return path;
+}
+
+export function getMainPath(tree: ConversationTree): TreeNode[] {
+  return getPathToNode(tree, tree.mainLeafId);
+}
+
+/**
+ * Pure 1:1 path serialization from rootId to leafId.
+ * Strictly excludes reasoningContent so KV prefix hashes stay deterministic.
+ * Serializes user nodes with attached images as OpenAI multimodal content parts.
+ */
+export function buildPrompt(tree: ConversationTree, leafId: NodeId): ChatMessage[] {
+  return getPathToNode(tree, leafId).map((node) => {
+    if (node.role === 'user' && node.images && node.images.length > 0) {
+      const parts: ChatContentPart[] = node.images.map((img) => ({
+        type: 'image_url',
+        image_url: { url: img.dataUrl },
+      }));
+      if (node.content) {
+        parts.push({ type: 'text', text: node.content });
+      }
+      return {
+        role: node.role,
+        content: parts,
+      };
+    }
+    return {
+      role: node.role,
+      content: node.content,
+    };
+  });
+}
+
+export function getChatMessageText(content: ChatMessage['content']): string {
+  if (typeof content === 'string') return content;
+  return content
+    .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+    .map((p) => p.text)
+    .join('\n');
+}
+
+export function formatSideOpeningPrompt(anchor: TextAnchor, question: string): string {
+  const cleanQuote = anchor.quote.trim();
+  const contextSnippet = `${anchor.prefix ? '...' : ''}${anchor.prefix}«${cleanQuote}»${anchor.suffix}${anchor.suffix ? '...' : ''}`;
+  return [
+    '[Side comment on highlighted passage]',
+    `Context: "${contextSnippet}"`,
+    `Highlighted text: "${cleanQuote}"`,
+    'Answer concisely and directly with respect to this highlighted passage.',
+    '',
+    'Question:',
+    question.trim(),
+  ].join('\n');
+}
+
+export function extractSideOpeningQuestion(content: string): string {
+  const markerIdx = content.indexOf(SIDE_QUESTION_MARKER);
+  if (markerIdx >= 0) {
+    return content.slice(markerIdx + SIDE_QUESTION_MARKER.length).trim();
+  }
+  return content;
+}
+
+export function formatMergeContent(quote: string, takeaway: string): string {
+  const compactQuote = quote.replace(/\s+/g, ' ').trim();
+  const cleanTakeaway = takeaway.trim();
+  return `[Side-note takeaway on "${compactQuote}"]: ${cleanTakeaway}`;
+}
+
+function updateMainLastLeafMap(
+  tree: ConversationTree,
+  newMainLeafId: NodeId,
+): Record<NodeId, NodeId> {
+  const updated = { ...tree.lastLeafByChild };
+  const path = getPathToNode({ ...tree, mainLeafId: newMainLeafId }, newMainLeafId);
+  for (let i = 1; i < path.length; i += 1) {
+    const childId = path[i].id;
+    if (childId in updated) {
+      updated[childId] = newMainLeafId;
+    }
+  }
+  return updated;
+}
+
+function deriveTitle(existingTitle: string, userMessage: string): string {
+  if (existingTitle && existingTitle !== 'New Conversation') {
+    return existingTitle;
+  }
+  const clean = userMessage.replace(/\s+/g, ' ').trim();
+  if (!clean) return 'New Conversation';
+  return clean.length > 52 ? `${clean.slice(0, 51)}…` : clean;
+}
+
+export function appendMainUserTurn(
+  tree: ConversationTree,
+  content: string,
+  now: number = Date.now(),
+  images?: ImageAttachment[],
+): { tree: ConversationTree; node: TreeNode } {
+  const cleanImages = images && images.length > 0 ? images.map((img) => ({ ...img })) : undefined;
+  const trimmed = content.trim();
+  const node = freezeNode({
+    id: createId('msg'),
+    parentId: tree.mainLeafId,
+    role: 'user',
+    kind: 'message',
+    content: trimmed,
+    images: cleanImages,
+    status: 'final',
+    createdAt: now,
+  });
+
+  const titleSeed = trimmed || (cleanImages ? `Image: ${cleanImages[0].name}` : '');
+  const nextNodes = { ...tree.nodes, [node.id]: node };
+  const draftTree: ConversationTree = {
+    ...tree,
+    title: deriveTitle(tree.title, titleSeed),
+    updatedAt: now,
+    mainLeafId: node.id,
+    nodes: nextNodes,
+  };
+
+  return {
+    node,
+    tree: {
+      ...draftTree,
+      lastLeafByChild: updateMainLastLeafMap(draftTree, node.id),
+    },
+  };
+}
+
+export function startAssistantTurn(
+  tree: ConversationTree,
+  options: {
+    parentId: NodeId;
+    branchId?: BranchId; // Omit for main thread
+    now?: number;
+  },
+): { tree: ConversationTree; node: TreeNode } {
+  const now = options.now ?? Date.now();
+  const node: TreeNode = {
+    id: createId('asst'),
+    parentId: options.parentId,
+    role: 'assistant',
+    kind: 'message',
+    content: '',
+    reasoningContent: '',
+    status: 'streaming',
+    createdAt: now,
+  };
+
+  const nextNodes = { ...tree.nodes, [node.id]: node };
+
+  if (options.branchId) {
+    const branch = tree.sideBranches[options.branchId];
+    if (!branch) {
+      throw new Error(`Side branch ${options.branchId} not found`);
+    }
+    const nextBranch: SideBranchMeta = {
+      ...branch,
+      leafId: node.id,
+    };
+    return {
+      node,
+      tree: {
+        ...tree,
+        updatedAt: now,
+        nodes: nextNodes,
+        sideBranches: {
+          ...tree.sideBranches,
+          [options.branchId]: nextBranch,
+        },
+      },
+    };
+  }
+
+  const draftTree: ConversationTree = {
+    ...tree,
+    updatedAt: now,
+    mainLeafId: node.id,
+    nodes: nextNodes,
+  };
+  return {
+    node,
+    tree: {
+      ...draftTree,
+      lastLeafByChild: updateMainLastLeafMap(draftTree, node.id),
+    },
+  };
+}
+
+export function updateStreamingAssistantNode(
+  tree: ConversationTree,
+  nodeId: NodeId,
+  patch: { contentDelta?: string; reasoningDelta?: string },
+  now: number = Date.now(),
+): ConversationTree {
+  const existing = tree.nodes[nodeId];
+  if (!existing) {
+    throw new Error(`Node ${nodeId} not found`);
+  }
+  if (existing.status !== 'streaming') {
+    throw new Error(
+      `Invariant violation: cannot mutate finalized node ${nodeId} (status=${existing.status})`,
+    );
+  }
+
+  const updatedNode: TreeNode = {
+    ...existing,
+    content: existing.content + (patch.contentDelta ?? ''),
+    reasoningContent: (existing.reasoningContent ?? '') + (patch.reasoningDelta ?? ''),
+  };
+
+  return {
+    ...tree,
+    updatedAt: now,
+    nodes: {
+      ...tree.nodes,
+      [nodeId]: updatedNode,
+    },
+  };
+}
+
+export function finalizeAssistantNode(
+  tree: ConversationTree,
+  nodeId: NodeId,
+  options: {
+    status: 'final' | 'stopped' | 'error';
+    telemetry?: TurnTelemetry;
+    errorFallbackContent?: string;
+    now?: number;
+  },
+): ConversationTree {
+  const existing = tree.nodes[nodeId];
+  if (!existing) {
+    throw new Error(`Node ${nodeId} not found`);
+  }
+  if (existing.status !== 'streaming') {
+    throw new Error(
+      `Invariant violation: node ${nodeId} is already finalized (status=${existing.status})`,
+    );
+  }
+
+  const finalContent =
+    existing.content || (options.status === 'error' ? options.errorFallbackContent ?? '' : '');
+
+  const finalized = freezeNode({
+    ...existing,
+    content: finalContent,
+    reasoningContent: existing.reasoningContent || undefined,
+    status: options.status,
+    telemetry: options.telemetry,
+  });
+
+  return {
+    ...tree,
+    updatedAt: options.now ?? Date.now(),
+    nodes: {
+      ...tree.nodes,
+      [nodeId]: finalized,
+    },
+  };
+}
+
+export function createSideBranch(
+  tree: ConversationTree,
+  anchorNodeId: NodeId,
+  anchor: TextAnchor,
+  question: string,
+  now: number = Date.now(),
+  images?: ImageAttachment[],
+): { tree: ConversationTree; branch: SideBranchMeta; openingNode: TreeNode } {
+  const anchorNode = tree.nodes[anchorNodeId];
+  if (!anchorNode) {
+    throw new Error(`Anchor node ${anchorNodeId} not found`);
+  }
+  if (anchorNode.role !== 'assistant') {
+    throw new Error('Side branches can only anchor on assistant messages');
+  }
+  if (anchorNode.status !== 'final' && anchorNode.status !== 'stopped') {
+    throw new Error('Cannot branch from an assistant message that is not finalized');
+  }
+
+  const mainIds = new Set(getMainPath(tree).map((n) => n.id));
+  if (!mainIds.has(anchorNodeId)) {
+    throw new Error('Side branches can only anchor on finalized assistant messages on the active main path');
+  }
+
+  const cleanImages = images && images.length > 0 ? images.map((img) => ({ ...img })) : undefined;
+  const openingNode = freezeNode({
+    id: createId('side'),
+    parentId: anchorNodeId,
+    role: 'user',
+    kind: 'side_opening',
+    content: formatSideOpeningPrompt(
+      anchor,
+      question.trim() || (cleanImages ? 'Please analyze the attached image(s) in this context.' : ''),
+    ),
+    images: cleanImages,
+    anchor: { ...anchor },
+    status: 'final',
+    createdAt: now,
+  });
+
+  const branch: SideBranchMeta = {
+    id: openingNode.id,
+    anchorNodeId,
+    openingNodeId: openingNode.id,
+    leafId: openingNode.id,
+    status: 'open',
+  };
+
+  return {
+    openingNode,
+    branch,
+    tree: {
+      ...tree,
+      updatedAt: now,
+      nodes: {
+        ...tree.nodes,
+        [openingNode.id]: openingNode,
+      },
+      sideBranches: {
+        ...tree.sideBranches,
+        [branch.id]: branch,
+      },
+    },
+  };
+}
+
+export function appendSideUserTurn(
+  tree: ConversationTree,
+  branchId: BranchId,
+  content: string,
+  now: number = Date.now(),
+  images?: ImageAttachment[],
+): { tree: ConversationTree; node: TreeNode } {
+  const branch = tree.sideBranches[branchId];
+  if (!branch) {
+    throw new Error(`Side branch ${branchId} not found`);
+  }
+
+  const cleanImages = images && images.length > 0 ? images.map((img) => ({ ...img })) : undefined;
+  const node = freezeNode({
+    id: createId('smsg'),
+    parentId: branch.leafId,
+    role: 'user',
+    kind: 'message',
+    content: content.trim(),
+    images: cleanImages,
+    status: 'final',
+    createdAt: now,
+  });
+
+  return {
+    node,
+    tree: {
+      ...tree,
+      updatedAt: now,
+      nodes: {
+        ...tree.nodes,
+        [node.id]: node,
+      },
+      sideBranches: {
+        ...tree.sideBranches,
+        [branchId]: {
+          ...branch,
+          leafId: node.id,
+          status: branch.status === 'resolved' ? 'open' : branch.status,
+        },
+      },
+    },
+  };
+}
+
+export function setSideBranchStatus(
+  tree: ConversationTree,
+  branchId: BranchId,
+  status: SideBranchMeta['status'],
+  now: number = Date.now(),
+): ConversationTree {
+  const branch = tree.sideBranches[branchId];
+  if (!branch) {
+    throw new Error(`Side branch ${branchId} not found`);
+  }
+  return {
+    ...tree,
+    updatedAt: now,
+    sideBranches: {
+      ...tree.sideBranches,
+      [branchId]: {
+        ...branch,
+        status,
+      },
+    },
+  };
+}
+
+export function getSideBranchNodes(tree: ConversationTree, branchId: BranchId): TreeNode[] {
+  const branch = tree.sideBranches[branchId];
+  if (!branch) return [];
+  const fullPath = getPathToNode(tree, branch.leafId);
+  const anchorIndex = fullPath.findIndex((n) => n.id === branch.anchorNodeId);
+  if (anchorIndex < 0) return [];
+  return fullPath.slice(anchorIndex + 1);
+}
+
+/**
+ * Measures side-branch delta tokens excluding the shared [Root .. R_k] prefix.
+ * Uses actual SGLang completion_tokens for assistant turns when present,
+ * and Math.ceil(chars / 4) for user turns (or fallback).
+ */
+export function computeSideBranchDeltaTokens(tree: ConversationTree, branchId: BranchId): number {
+  const deltaNodes = getSideBranchNodes(tree, branchId);
+  let total = 0;
+  for (const node of deltaNodes) {
+    if (node.role === 'assistant' && node.telemetry?.completionTokens != null) {
+      total += node.telemetry.completionTokens;
+    } else {
+      total += Math.ceil(node.content.length / 4);
+    }
+  }
+  return total;
+}
+
+export function getLastAssistantInSideBranch(
+  tree: ConversationTree,
+  branchId: BranchId,
+): TreeNode | null {
+  const deltaNodes = getSideBranchNodes(tree, branchId);
+  for (let i = deltaNodes.length - 1; i >= 0; i -= 1) {
+    const node = deltaNodes[i];
+    if (node.role === 'assistant' && (node.status === 'final' || node.status === 'stopped')) {
+      return node;
+    }
+  }
+  return null;
+}
+
+export function commitMergeToMain(
+  tree: ConversationTree,
+  options: {
+    branchId: BranchId;
+    takeaway: string;
+    condensed: boolean;
+    deltaTokens: number;
+    condenseTelemetry?: TurnTelemetry;
+    now?: number;
+  },
+): { tree: ConversationTree; mergeNode: TreeNode } {
+  const now = options.now ?? Date.now();
+  const branch = tree.sideBranches[options.branchId];
+  if (!branch) {
+    throw new Error(`Side branch ${options.branchId} not found`);
+  }
+
+  const openingNode = tree.nodes[branch.openingNodeId];
+  const quote = openingNode?.anchor?.quote ?? '';
+  const mergeMeta: MergeMeta = {
+    sourceBranchId: branch.id,
+    sourceLeafId: branch.leafId,
+    sourceAnchorNodeId: branch.anchorNodeId,
+    quote,
+    condensed: options.condensed,
+    deltaTokens: options.deltaTokens,
+    condenseTelemetry: options.condenseTelemetry,
+  };
+
+  const mergeNode = freezeNode({
+    id: createId('merge'),
+    parentId: tree.mainLeafId,
+    role: 'user',
+    kind: 'merge',
+    content: formatMergeContent(quote, options.takeaway),
+    mergeMeta,
+    status: 'final',
+    createdAt: now,
+  });
+
+  const draftTree: ConversationTree = {
+    ...tree,
+    updatedAt: now,
+    mainLeafId: mergeNode.id,
+    nodes: {
+      ...tree.nodes,
+      [mergeNode.id]: mergeNode,
+    },
+    sideBranches: {
+      ...tree.sideBranches,
+      [branch.id]: {
+        ...branch,
+        status: 'merged',
+        mergedNodeId: mergeNode.id,
+      },
+    },
+  };
+
+  return {
+    mergeNode,
+    tree: {
+      ...draftTree,
+      lastLeafByChild: updateMainLastLeafMap(draftTree, mergeNode.id),
+    },
+  };
+}
+
+function findDeepestLeaf(tree: ConversationTree, startNodeId: NodeId): NodeId {
+  const childrenByParent = new Map<NodeId, TreeNode[]>();
+  for (const node of Object.values(tree.nodes)) {
+    if (!node.parentId) continue;
+    const list = childrenByParent.get(node.parentId);
+    if (list) list.push(node);
+    else childrenByParent.set(node.parentId, [node]);
+  }
+
+  let current = startNodeId;
+  while (true) {
+    const kids = childrenByParent.get(current);
+    if (!kids || kids.length === 0) break;
+    // Prefer non-side-opening continuation children if multiple exist
+    const sorted = [...kids].sort((a, b) => a.createdAt - b.createdAt);
+    const next = sorted.find((c) => c.kind !== 'side_opening') ?? sorted[0];
+    current = next.id;
+  }
+  return current;
+}
+
+/**
+ * Zero-cost O(1) pointer swap promoting a side branch to become the active main thread.
+ * Zero LLM calls and zero mutations to any existing TreeNode.
+ */
+export function promoteToMain(
+  tree: ConversationTree,
+  branchId: BranchId,
+  now: number = Date.now(),
+): ConversationTree {
+  const branch = tree.sideBranches[branchId];
+  if (!branch) {
+    throw new Error(`Side branch ${branchId} not found`);
+  }
+
+  const mainPath = getMainPath(tree);
+  const anchorIdx = mainPath.findIndex((n) => n.id === branch.anchorNodeId);
+  const nextLastLeafByChild = { ...tree.lastLeafByChild };
+
+  if (anchorIdx >= 0 && anchorIdx < mainPath.length - 1) {
+    const oldContinuationRootId = mainPath[anchorIdx + 1].id;
+    if (oldContinuationRootId !== branch.openingNodeId) {
+      nextLastLeafByChild[oldContinuationRootId] = tree.mainLeafId;
+    }
+  }
+
+  const targetLeafId = nextLastLeafByChild[branch.openingNodeId] ?? branch.leafId;
+  nextLastLeafByChild[branch.openingNodeId] = targetLeafId;
+
+  return {
+    ...tree,
+    updatedAt: now,
+    mainLeafId: targetLeafId,
+    sideBranches: {
+      ...tree.sideBranches,
+      [branch.id]: {
+        ...branch,
+        status: 'promoted',
+      },
+    },
+    lastLeafByChild: nextLastLeafByChild,
+  };
+}
+
+/**
+ * O(1) lossless switch between continuation branches forked at forkNodeId.
+ */
+export function switchMainBranch(
+  tree: ConversationTree,
+  forkNodeId: NodeId,
+  targetChildId: NodeId,
+  now: number = Date.now(),
+): ConversationTree {
+  const targetChild = tree.nodes[targetChildId];
+  if (!targetChild || targetChild.parentId !== forkNodeId) {
+    throw new Error(`Node ${targetChildId} is not a child of fork node ${forkNodeId}`);
+  }
+
+  const mainPath = getMainPath(tree);
+  const forkIdx = mainPath.findIndex((n) => n.id === forkNodeId);
+  const nextLastLeafByChild = { ...tree.lastLeafByChild };
+
+  if (forkIdx >= 0 && forkIdx < mainPath.length - 1) {
+    const activeChildId = mainPath[forkIdx + 1].id;
+    if (activeChildId === targetChildId) {
+      return tree;
+    }
+    nextLastLeafByChild[activeChildId] = tree.mainLeafId;
+  }
+
+  const targetLeafId =
+    nextLastLeafByChild[targetChildId] ??
+    tree.sideBranches[targetChildId]?.leafId ??
+    findDeepestLeaf(tree, targetChildId);
+
+  nextLastLeafByChild[targetChildId] = targetLeafId;
+
+  return {
+    ...tree,
+    updatedAt: now,
+    mainLeafId: targetLeafId,
+    lastLeafByChild: nextLastLeafByChild,
+  };
+}
+
+/**
+ * Returns continuation children of a fork node R_k on the active main path
+ * (demoted main continuations + promoted branches + active main child).
+ */
+export function getForkContinuationChildren(
+  tree: ConversationTree,
+  forkNodeId: NodeId,
+): { children: TreeNode[]; activeChildId: NodeId | null } {
+  const mainPath = getMainPath(tree);
+  const forkIdx = mainPath.findIndex((n) => n.id === forkNodeId);
+  const activeChildId =
+    forkIdx >= 0 && forkIdx < mainPath.length - 1 ? mainPath[forkIdx + 1].id : null;
+
+  const children = Object.values(tree.nodes)
+    .filter((node) => {
+      if (node.parentId !== forkNodeId) return false;
+      if (node.id === activeChildId) return true;
+      if (node.id in tree.lastLeafByChild) return true;
+      if (node.kind !== 'side_opening') return true;
+      if (tree.sideBranches[node.id]?.status === 'promoted') return true;
+      return false;
+    })
+    .sort((a, b) => a.createdAt - b.createdAt);
+
+  return { children, activeChildId };
+}
+
+export function getChildrenMap(tree: ConversationTree): Record<NodeId, TreeNode[]> {
+  const map: Record<NodeId, TreeNode[]> = {};
+  for (const node of Object.values(tree.nodes)) {
+    if (!node.parentId) continue;
+    if (!map[node.parentId]) map[node.parentId] = [];
+    map[node.parentId].push(node);
+  }
+  for (const list of Object.values(map)) {
+    list.sort((a, b) => a.createdAt - b.createdAt);
+  }
+  return map;
+}

@@ -1,0 +1,603 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ImagePlus, MessageSquareQuote, Send, X } from 'lucide-react';
+import {
+  MAX_IMAGES_PER_MESSAGE,
+  extractImageFilesFromDataTransfer,
+  processImageFile,
+} from '../core/images';
+import type {
+  BranchId,
+  ConversationTree,
+  ImageAttachment,
+  NodeId,
+  ReasoningEffort,
+  SideBranchMeta,
+  TextAnchor,
+  TurnTelemetry,
+} from '../core/types';
+import type { MergePreviewResult } from '../hooks/useConversations';
+import { SideBranchCard } from './SideBranchCard';
+
+export interface DraftCommentState {
+  id: string;
+  anchorNodeId: NodeId;
+  anchor: TextAnchor;
+  initialTop?: number;
+  createdAt?: number;
+}
+
+export interface RailLayoutInput {
+  key: string;
+  desiredTop: number;
+  height: number;
+}
+
+export interface RailLayoutResult {
+  tops: Record<string, number>;
+  totalHeight: number;
+}
+
+const RAIL_CARD_GAP = 12;
+const DEFAULT_CARD_HEIGHT = 180;
+
+/**
+ * Computes non-overlapping absolute vertical `top` offsets for margin cards so each
+ * card aligns directly beside its highlighted text span. When a card is focused, it
+ * stays pinned to its highlight's vertical position (clamped so earlier cards never
+ * clip above y=0) while neighboring cards gently shift only as much as needed.
+ */
+export function computeRailLayout(
+  items: RailLayoutInput[],
+  focusedKey: string | null,
+  gap: number = RAIL_CARD_GAP,
+): RailLayoutResult {
+  if (items.length === 0) {
+    return { tops: {}, totalHeight: 0 };
+  }
+
+  const positions: number[] = new Array(items.length).fill(0);
+  const focusedIdx = focusedKey ? items.findIndex((item) => item.key === focusedKey) : -1;
+
+  if (focusedIdx >= 0) {
+    let minSpaceAbove = 0;
+    for (let i = 0; i < focusedIdx; i += 1) {
+      minSpaceAbove += items[i].height + gap;
+    }
+
+    positions[focusedIdx] = Math.max(minSpaceAbove, Math.max(0, items[focusedIdx].desiredTop));
+
+    for (let i = focusedIdx - 1; i >= 0; i -= 1) {
+      const maxTop = positions[i + 1] - items[i].height - gap;
+      positions[i] = Math.min(Math.max(0, items[i].desiredTop), maxTop);
+    }
+
+    for (let i = focusedIdx + 1; i < items.length; i += 1) {
+      const minTop = positions[i - 1] + items[i - 1].height + gap;
+      positions[i] = Math.max(Math.max(0, items[i].desiredTop), minTop);
+    }
+  } else {
+    let cursor = 0;
+    for (let i = 0; i < items.length; i += 1) {
+      const top = Math.max(cursor, Math.max(0, items[i].desiredTop));
+      positions[i] = top;
+      cursor = top + items[i].height + gap;
+    }
+  }
+
+  const tops: Record<string, number> = {};
+  for (let i = 0; i < items.length; i += 1) {
+    tops[items[i].key] = positions[i];
+  }
+  const lastIdx = items.length - 1;
+  const totalHeight = positions[lastIdx] + items[lastIdx].height;
+  return { tops, totalHeight };
+}
+
+interface DraftCommentCardProps {
+  draft: DraftCommentState;
+  focused: boolean;
+  hovered: boolean;
+  mainReasoningEffort: ReasoningEffort;
+  onFocus: (draftId: string) => void;
+  onHover: (draftId: string | null) => void;
+  onSubmit: (
+    draftId: string,
+    anchorNodeId: NodeId,
+    anchor: TextAnchor,
+    question: string,
+    effort: ReasoningEffort,
+    images?: ImageAttachment[],
+  ) => Promise<void>;
+  onCancel: (draftId: string) => void;
+  onPreviewImage?: (img: ImageAttachment) => void;
+}
+
+function DraftCommentCard({
+  draft,
+  focused,
+  hovered,
+  mainReasoningEffort,
+  onFocus,
+  onHover,
+  onSubmit,
+  onCancel,
+  onPreviewImage,
+}: DraftCommentCardProps) {
+  const [question, setQuestion] = useState('');
+  const [images, setImages] = useState<ImageAttachment[]>([]);
+  const [effort, setEffort] = useState<ReasoningEffort>(mainReasoningEffort);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      inputRef.current?.focus({ preventScroll: true });
+    }, 20);
+    return () => clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!focused) return;
+    if (formRef.current && !formRef.current.contains(document.activeElement)) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [focused]);
+
+  const appendFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    setAttachError(null);
+    const remaining = Math.max(0, MAX_IMAGES_PER_MESSAGE - images.length);
+    if (remaining === 0) {
+      setAttachError(`Up to ${MAX_IMAGES_PER_MESSAGE} images per message.`);
+      return;
+    }
+    const slice = files.slice(0, remaining);
+    try {
+      const processed = await Promise.all(slice.map((f) => processImageFile(f)));
+      setImages((prev) => [...prev, ...processed].slice(0, MAX_IMAGES_PER_MESSAGE));
+    } catch {
+      setAttachError('Could not read the selected image file.');
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = question.trim();
+    if (!q && images.length === 0) return;
+    const imgs = images.length > 0 ? images : undefined;
+    setQuestion('');
+    setImages([]);
+    await onSubmit(draft.id, draft.anchorNodeId, draft.anchor, q, effort, imgs);
+  };
+
+  return (
+    <form
+      ref={formRef}
+      className={`margin-card margin-card--draft ${focused ? 'margin-card--draft-focused' : ''} ${hovered ? 'margin-card--hovered' : ''} ${isDraggingImage ? 'margin-card--dragging' : ''}`}
+      data-draft-id={draft.id}
+      onClick={() => onFocus(draft.id)}
+      onMouseEnter={() => onHover(draft.id)}
+      onMouseLeave={() => onHover(null)}
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          setIsDraggingImage(true);
+        }
+      }}
+      onDragLeave={() => setIsDraggingImage(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingImage(false);
+        const files = extractImageFilesFromDataTransfer(e.dataTransfer);
+        void appendFiles(files);
+      }}
+      onSubmit={(e) => void handleSubmit(e)}
+    >
+      <div className="margin-card-header">
+        <div className="margin-quote-pill" title={draft.anchor.quote}>
+          “{draft.anchor.quote}”
+        </div>
+        <div className="margin-card-header-right">
+          <span className="branch-badge branch-badge--draft">Draft</span>
+          <button
+            type="button"
+            className="icon-btn icon-btn--sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              onCancel(draft.id);
+            }}
+            aria-label="Cancel draft comment"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      </div>
+
+      <textarea
+        ref={inputRef}
+        className="draft-textarea"
+        rows={3}
+        value={question}
+        onChange={(e) => setQuestion(e.target.value)}
+        onFocus={() => onFocus(draft.id)}
+        onPaste={(e) => {
+          const files = extractImageFilesFromDataTransfer(e.clipboardData);
+          if (files.length > 0) {
+            e.preventDefault();
+            void appendFiles(files);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
+            e.preventDefault();
+            void handleSubmit(e);
+          } else if (e.key === 'Escape') {
+            onCancel(draft.id);
+          }
+        }}
+        placeholder="Ask a side question (paste, drop, or attach images)…"
+      />
+
+      {images.length > 0 && (
+        <div className="composer-attachments composer-attachments--compact">
+          {images.map((img) => (
+            <div key={img.id} className="attachment-thumb">
+              <button
+                type="button"
+                className="attachment-thumb-preview"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPreviewImage?.(img);
+                }}
+                title={`Preview ${img.name}`}
+              >
+                <img src={img.dataUrl} alt={img.name} />
+              </button>
+              <button
+                type="button"
+                className="attachment-remove"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setImages((prev) => prev.filter((item) => item.id !== img.id));
+                }}
+                aria-label={`Remove ${img.name}`}
+              >
+                <X size={10} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {attachError && <div className="card-error">{attachError}</div>}
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="sr-only-input"
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = '';
+          void appendFiles(files);
+        }}
+      />
+
+      <div className="side-composer-bar">
+        <div className="side-composer-controls">
+          <button
+            type="button"
+            className="pill-btn pill-btn--xs"
+            onClick={(e) => {
+              e.stopPropagation();
+              fileInputRef.current?.click();
+            }}
+            disabled={images.length >= MAX_IMAGES_PER_MESSAGE}
+            title="Attach image (or paste / drag-and-drop)"
+            aria-label="Attach image to draft comment"
+          >
+            <ImagePlus size={13} />
+            <span>Image{images.length > 0 ? ` (${images.length})` : ''}</span>
+          </button>
+          <label className="effort-select-wrap" onClick={(e) => e.stopPropagation()}>
+            <span>Reasoning:</span>
+            <select
+              value={effort}
+              onChange={(e) => setEffort(e.target.value as ReasoningEffort)}
+              aria-label="Draft comment reasoning effort"
+            >
+              <option value="off">off</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+            </select>
+          </label>
+        </div>
+        <div className="draft-actions">
+          <button
+            type="button"
+            className="pill-btn pill-btn--xs"
+            onClick={(e) => {
+              e.stopPropagation();
+              onCancel(draft.id);
+            }}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="btn-primary btn-sm"
+            disabled={!question.trim() && images.length === 0}
+          >
+            <Send size={11} />
+            <span>Comment</span>
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+interface MarginRailProps {
+  tree: ConversationTree;
+  visibleBranches: SideBranchMeta[];
+  anchorTops: Record<string, number>;
+  draftComments: DraftCommentState[];
+  focusedBranchId: BranchId | null;
+  hoveredBranchId: BranchId | null;
+  mainReasoningEffort: ReasoningEffort;
+  railRef?: React.Ref<HTMLElement>;
+  isBranchStreaming: (branchKey: 'main' | BranchId) => boolean;
+  onSubmitDraft: (
+    draftId: string,
+    anchorNodeId: NodeId,
+    anchor: TextAnchor,
+    question: string,
+    effort: ReasoningEffort,
+    images?: ImageAttachment[],
+  ) => Promise<void>;
+  onCancelDraft: (draftId: string) => void;
+  onFocusBranch: (branchId: BranchId) => void;
+  onHoverBranch: (branchId: BranchId | null) => void;
+  onSendFollowUp: (
+    branchId: BranchId,
+    text: string,
+    effort: ReasoningEffort,
+    images?: ImageAttachment[],
+  ) => Promise<void>;
+  onStopStream: (branchId: BranchId) => void;
+  onToggleResolve: (branchId: BranchId) => void;
+  onPrepareMerge: (branchId: BranchId) => Promise<MergePreviewResult>;
+  onCommitMerge: (params: {
+    branchId: BranchId;
+    takeaway: string;
+    condensed: boolean;
+    deltaTokens: number;
+    condenseTelemetry?: TurnTelemetry;
+  }) => void;
+  onPromote: (branchId: BranchId) => void;
+  onPreviewImage?: (img: ImageAttachment) => void;
+}
+
+export function MarginRail({
+  tree,
+  visibleBranches,
+  anchorTops,
+  draftComments,
+  focusedBranchId,
+  hoveredBranchId,
+  mainReasoningEffort,
+  railRef,
+  isBranchStreaming,
+  onSubmitDraft,
+  onCancelDraft,
+  onFocusBranch,
+  onHoverBranch,
+  onSendFollowUp,
+  onStopStream,
+  onToggleResolve,
+  onPrepareMerge,
+  onCommitMerge,
+  onPromote,
+  onPreviewImage,
+}: MarginRailProps) {
+  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const [cardHeights, setCardHeights] = useState<Record<string, number>>({});
+
+  const syncCardHeights = useCallback(() => {
+    const next: Record<string, number> = {};
+    for (const [id, el] of cardRefs.current.entries()) {
+      const h = el.offsetHeight;
+      if (h > 0) {
+        next[id] = h;
+      }
+    }
+    setCardHeights((prev) => {
+      const prevKeys = Object.keys(prev);
+      const nextKeys = Object.keys(next);
+      if (prevKeys.length === nextKeys.length && nextKeys.every((k) => prev[k] === next[k])) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+
+  const itemsSignature = [
+    ...visibleBranches.map((b) => `${b.id}:${b.status}`),
+    ...draftComments.map((d) => d.id),
+  ].join('|');
+
+  useLayoutEffect(() => {
+    syncCardHeights();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      syncCardHeights();
+    });
+    for (const el of cardRefs.current.values()) {
+      ro.observe(el);
+    }
+    return () => ro.disconnect();
+  }, [itemsSignature, syncCardHeights]);
+
+  useEffect(() => {
+    if (!focusedBranchId) return;
+    const el = cardRefs.current.get(focusedBranchId);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [focusedBranchId]);
+
+  // Sort cards by exact highlighted span vertical offset, then by textStart within the same R_k
+  type RailItem =
+    | {
+        kind: 'draft';
+        key: string;
+        draft: DraftCommentState;
+        anchorNodeId: NodeId;
+        textStart: number;
+        createdAt: number;
+      }
+    | {
+        kind: 'branch';
+        key: string;
+        branch: SideBranchMeta;
+        anchorNodeId: NodeId;
+        textStart: number;
+        createdAt: number;
+      };
+
+  const items: RailItem[] = [
+    ...visibleBranches.map((branch): RailItem => {
+      const opening = tree.nodes[branch.openingNodeId];
+      return {
+        kind: 'branch',
+        key: branch.id,
+        branch,
+        anchorNodeId: branch.anchorNodeId,
+        textStart: opening?.anchor?.textStart ?? 0,
+        createdAt: opening?.createdAt ?? 0,
+      };
+    }),
+    ...draftComments.map(
+      (draft): RailItem => ({
+        kind: 'draft',
+        key: draft.id,
+        draft,
+        anchorNodeId: draft.anchorNodeId,
+        textStart: draft.anchor.textStart,
+        createdAt: draft.createdAt ?? 0,
+      }),
+    ),
+  ];
+
+  const desiredTopFor = (item: RailItem): number => {
+    if (item.key in anchorTops) return anchorTops[item.key];
+    if (item.kind === 'draft' && item.draft.initialTop != null) {
+      return item.draft.initialTop;
+    }
+    return anchorTops[item.anchorNodeId] ?? 0;
+  };
+
+  items.sort((a, b) => {
+    const topA = desiredTopFor(a);
+    const topB = desiredTopFor(b);
+    if (topA !== topB) return topA - topB;
+    if (a.textStart !== b.textStart) return a.textStart - b.textStart;
+    return a.createdAt - b.createdAt;
+  });
+
+  const { tops: computedTops, totalHeight } = computeRailLayout(
+    items.map((item) => ({
+      key: item.key,
+      desiredTop: desiredTopFor(item),
+      height: cardHeights[item.key] ?? DEFAULT_CARD_HEIGHT,
+    })),
+    focusedBranchId,
+    RAIL_CARD_GAP,
+  );
+
+  return (
+    <aside
+      ref={railRef}
+      className="margin-rail"
+      aria-label="Margin comments"
+      style={items.length > 0 ? { minHeight: `${totalHeight}px` } : undefined}
+    >
+      {items.length === 0 ? (
+        <div className="margin-empty-hint">
+          <MessageSquareQuote size={20} />
+          <p className="margin-empty-title">Margin Comments</p>
+          <p className="margin-empty-desc">
+            Highlight any span inside a finalized assistant reply to spawn an isolated side thread
+            directly off <code>R_k</code> with full KV-prefix reuse.
+          </p>
+        </div>
+      ) : (
+        items.map((item) => {
+          const topPx = computedTops[item.key] ?? 0;
+          const style = { top: `${topPx}px` };
+
+          if (item.kind === 'draft') {
+            return (
+              <div
+                key={item.draft.id}
+                className="margin-rail-slot"
+                style={style}
+                ref={(el) => {
+                  if (el) cardRefs.current.set(item.draft.id, el);
+                  else cardRefs.current.delete(item.draft.id);
+                }}
+              >
+                <DraftCommentCard
+                  draft={item.draft}
+                  focused={focusedBranchId === item.draft.id}
+                  hovered={hoveredBranchId === item.draft.id}
+                  mainReasoningEffort={mainReasoningEffort}
+                  onFocus={onFocusBranch}
+                  onHover={onHoverBranch}
+                  onSubmit={onSubmitDraft}
+                  onCancel={onCancelDraft}
+                  onPreviewImage={onPreviewImage}
+                />
+              </div>
+            );
+          }
+
+          return (
+            <div
+              key={item.branch.id}
+              className="margin-rail-slot"
+              style={style}
+              ref={(el) => {
+                if (el) cardRefs.current.set(item.branch.id, el);
+                else cardRefs.current.delete(item.branch.id);
+              }}
+            >
+              <SideBranchCard
+                tree={tree}
+                branch={item.branch}
+                focused={focusedBranchId === item.branch.id}
+                hovered={hoveredBranchId === item.branch.id}
+                mainReasoningEffort={mainReasoningEffort}
+                isStreaming={isBranchStreaming(item.branch.id)}
+                onFocus={onFocusBranch}
+                onHover={onHoverBranch}
+                onSendFollowUp={onSendFollowUp}
+                onStopStream={onStopStream}
+                onToggleResolve={onToggleResolve}
+                onPrepareMerge={onPrepareMerge}
+                onCommitMerge={onCommitMerge}
+                onPromote={onPromote}
+                onPreviewImage={onPreviewImage}
+              />
+            </div>
+          );
+        })
+      )}
+    </aside>
+  );
+}
