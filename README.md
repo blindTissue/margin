@@ -1,156 +1,145 @@
 # `margin-chat`
 
-**Google Docs–style margin comments for LLMs, backed by an immutable prefix tree for exact KV-prefix cache reuse.**
+**Google Docs–style margin comments for AI chat, powered by a branching radix tree.**
 
-Highlight any passage inside an assistant reply `R_k` to spawn an isolated side-comment thread directly off `R_k`—without mutating earlier turns or polluting the main timeline. Works with **SGLang**, **vLLM**, **llama.cpp**, **OpenAI**, **OpenRouter**, or any OpenAI-compatible endpoint (plus a built-in **offline Mock Engine** with a prefix-trie cache simulator).
+When an AI writes a long answer and you have a question about paragraph 2, normal chat apps force you to scroll all the way down to the bottom chat box—and then scroll back up multiple times to double-check what you were asking about.
 
-![margin-chat Light Mode — Highlighted span, SVG gutter connector, anchored margin comment, and live KV-cache telemetry](docs/screenshot-light.png)
+With `margin-chat`, you **highlight any sentence and write your comment right at the source of the question**. Your side conversation opens right next to the exact passage, keeping both the original text and your follow-up in view at the same time.
 
-<details>
-<summary>Dark Mode + Resizable Click-to-Jump Prefix Tree Inspector</summary>
-
-![margin-chat Dark Mode — Prefix Tree Inspector showing regenerated sibling branches and shared KV-prefix audit](docs/screenshot-dark.png)
-
-</details>
+![margin-chat interactive demo — highlighting text to comment right at the source, merging takeaways, switching versions, and browsing the radix tree](docs/demo.gif)
 
 ---
 
-## Why `margin-chat`?
+## Powered by a Radix Tree — What It Can Do
 
-Linear chat UIs force a bad trade-off when reading long technical answers: either ask clarifying questions at the bottom (derailing the main thread) or edit earlier messages (busting every downstream KV block in prefix-caching engines like SGLang RadixAttention).
+Instead of storing your chat as one flat, linear list, `margin-chat` stores every conversation as a **radix tree** (a branching tree where earlier messages are never overwritten).
 
-`margin-chat` stores every conversation as an **immutable prefix tree** (`ConversationTree`):
+Because shared history is preserved as-is, you can:
 
-- **Non-Mutating Span Highlights & Margin Rail:** Finalized assistant replies `R_k` are frozen (`Object.freeze`) forever. Highlights render via `CSS.highlights` (with `Range.getClientRects()` fallback) and connect to aligned margin cards via live SVG gutter curves.
-- **Exact KV-Prefix Reuse on Side Threads:** Highlighting text in `R_k` branches directly off `R_k` (not `mainLeafId`). Multiple highlights on `R_k` are isolated sibling branches sharing the byte-identical prefix `[Root .. R_k]`.
-- **Isolate, Resolve, Append-Only Merge, or O(1) Promote:**
-  - Leave side cards open with zero token cost to the main thread, or **Resolve** to collapse visually.
-  - **Merge to Main** runs an ephemeral condense call on the hot side prefix (skipped if `<150` delta tokens) and appends a 1–2 sentence takeaway at `mainLeafId` without touching `R_1..R_n`.
-  - **Promote to Main** performs a zero-cost O(1) pointer swap (`mainLeafId = sideLeafId`) with lossless branch switching back to demoted continuations.
-- **Zero-Invalidation Turn Forking:** **Edit & Fork** any user prompt, **Regenerate** any assistant reply into versioned siblings, or **Branch** a new continuation off any earlier `R_k`—preserving prior timelines and maximizing `[Root .. parent]` KV-cache hits (`83%–92%` measured live on SGLang).
-- **Resizable Click-to-Jump Prefix Tree Inspector:** Drag the left edge to resize (double-click to reset), audit exact `buildPrompt(tree, nodeId)` JSON payloads, and click any row to jump directly to that turn (auto-switching inactive branches and revealing collapsed/filtered margin cards).
-- **Autonomous Web Access (`web_search` + `fetch_url`):** Toggle **`Web`** in main or side composers to let tool-calling models search the web (zero-key default with optional Tavily, Brave, or SearXNG APIs) and read public web pages (SSRF-protected) with live streaming `WebActivityBlock` source citations excluded from downstream `buildPrompt` payloads.
-- **Full Daily Ergonomics:** Light/Dark/System theme, multimodal image attachments (paste/drop/upload), code-block headers with one-click Copy, Margin Rail status filters & bulk collapse, sidebar search & inline rename, customizable pre-Turn-1 system prompt, `localStorage` persistence, and **Export to Markdown (`.md`)** + JSON export/import.
+- **Comment right at the source:** Highlight any phrase in an answer to open a side thread directly beside that sentence—no scrolling back and forth to the bottom chat box.
+- **Ask multiple side questions at once:** Open several margin comments on the same reply. Each one stays separate and never clutters the main thread.
+- **Choose what happens to each side note:**
+  - **Leave it open** or **Resolve** it to tuck it away without affecting the main chat.
+  - **Merge to Main** to condense a side discussion into a 1–2 sentence takeaway and add it cleanly to the main timeline.
+  - **Promote to Main** to make a side thread your new main conversation—and switch back to the original path anytime.
+- **Edit, retry, or branch without losing anything:** **Edit & Fork** any prompt, **Regenerate** any answer into multiple versions, or **Branch** off an earlier reply. Previous versions and all their margin notes stay saved and switchable.
+- **Navigate with the Tree Inspector:** Open the resizable **Tree Inspector** to see the full branching tree and click any line to jump straight to that message or note.
+- **Faster replies with prefix caching:** Because earlier messages in the radix tree are never modified, local AI servers that support prefix caching (such as SGLang or vLLM) automatically reuse what they already read instead of reprocessing the whole chat from scratch.
+- **Search the web & attach images:** Toggle **Web** to let the assistant search the internet and read web pages (with clickable sources), or paste/drop images into main or side messages.
+- **Export cleanly:** Save your finished conversation (including margin notes and sources) as a readable **Markdown (`.md`)** file, or export/import the full tree as JSON.
+
+---
+
+## Screenshots
+
+| Light Mode | Dark Mode + Tree Inspector |
+|---|---|
+| ![margin-chat Light Mode](docs/screenshot-light.png) | ![margin-chat Dark Mode](docs/screenshot-dark.png) |
 
 ---
 
 ## Quick Start
 
-### 1. Try Immediately (Single-Port Local Server or Offline Mock Mode)
+Works with **SGLang**, **vLLM**, **llama.cpp**, **OpenAI**, **OpenRouter**, or any OpenAI-compatible server—plus a built-in **Mock Mode** so you can try everything offline with no model running.
 
 ```bash
-# Build frontend SPA
+# 1. Build the web app
 cd frontend && pnpm install && pnpm build
 
-# Start single-port FastAPI server (serves UI + /api/v1/* proxy on :8000)
+# 2. Start the local server on port 8000
 cd ../backend && uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
 Open **`http://localhost:8000`**:
-- **With a local LLM server** (SGLang on `http://localhost:30000/v1`, vLLM, llama.cpp, etc.): it auto-discovers models from `/v1/models` and connects immediately.
-- **With OpenAI / OpenRouter / remote APIs:** start the backend with `ALLOWED_UPSTREAM_HOSTS=*`, then open the **Settings** popover in the header to enter your **Upstream Base URL** and optional **API Key** (Bearer token).
-- **Without any backend LLM:** click **`Mock`** → **`Load Demo Thread`** to explore the full highlight, margin comment, prefix-trie cache simulator, Turn Forking, Web trace, and Tree Inspector offline.
 
-### 2. Development Mode (Hot Reload)
+- **Try offline right away:** Click **Mock** → **Load Demo Thread** in the top bar.
+- **Use a local model (SGLang / vLLM / llama.cpp):** By default, the app connects to `http://localhost:30000/v1` and auto-detects your running model.
+- **Use OpenAI / OpenRouter / remote servers:** Start the backend with `ALLOWED_UPSTREAM_HOSTS=*`, click the status pill in the top bar, and paste your server URL and optional API key.
+
+### Development Mode (Hot Reload)
 
 ```bash
-# Terminal 1: FastAPI proxy on :8000
+# Terminal 1: backend on :8000
 cd backend && uv run uvicorn app.main:app --reload --port 8000
 
-# Terminal 2: Vite dev server on :5173 (proxies /api/* -> :8000)
+# Terminal 2: frontend dev server on :5173
 cd frontend && pnpm dev
 ```
 
-### 3. Deploy an Interactive Demo to Hugging Face Static Spaces
+### Deploy a Free Demo on Hugging Face Spaces
 
-Build a zero-backend static demo bundle (`hf_space_dist/`) that defaults to Mock Mode with the Demo Thread pre-loaded:
+Build a standalone static demo (`hf_space_dist/`) that opens directly in Mock Mode with the Demo Thread loaded:
 
 ```bash
 ./scripts/build_hf_space.sh
-# Upload the contents of hf_space_dist/ to any Hugging Face Static Space (sdk: static)
+# Upload the files inside hf_space_dist/ to a Hugging Face Static Space
 ```
 
 ---
 
-## Environment Variables (`backend`)
+## Optional Settings (Environment Variables)
 
-| Variable | Default | Purpose |
+| Variable | Default | What it does |
 |---|---|---|
-| `SGLANG_BASE_URL` | `http://localhost:30000/v1` | Default upstream OpenAI-compatible base URL |
-| `SGLANG_REASONING_OFF_MODE` | `chat_template_kwargs` | Maps `reasoning_effort: "off"` to `chat_template_kwargs: { enable_thinking: false }` (`"off"` or `"none"` also supported) |
-| `ALLOWED_UPSTREAM_HOSTS` | *(localhost / default host)* | Comma-separated hostnames permitted for `X-Upstream-Base-URL`, or `*` to allow any http/https host |
-| `FRONTEND_DIST_DIR` | `../frontend/dist` | Path to built SPA directory |
-| `TAVILY_API_KEY` | *(unset)* | Optional Tavily Search API key for `web_search` |
-| `BRAVE_API_KEY` | *(unset)* | Optional Brave Search API key for `web_search` |
-| `SEARXNG_URL` | *(unset)* | Optional self-hosted SearXNG base URL for `web_search` |
+| `SGLANG_BASE_URL` | `http://localhost:30000/v1` | Default AI server URL |
+| `ALLOWED_UPSTREAM_HOSTS` | *(localhost / default host)* | Extra allowed hostnames for custom server URLs (set to `*` to allow any URL) |
+| `TAVILY_API_KEY` | *(optional)* | Use Tavily for the **Web** search tool |
+| `BRAVE_API_KEY` | *(optional)* | Use Brave Search for the **Web** search tool |
+| `SEARXNG_URL` | *(optional)* | Use a self-hosted SearXNG instance for the **Web** search tool |
 
-*(When none of `TAVILY_API_KEY`, `BRAVE_API_KEY`, or `SEARXNG_URL` is set, `web_search` uses zero-key `ddgs` search with Wikipedia fallback.)*
+*(If no search API key is set, the **Web** toggle works out of the box with zero-key web search and Wikipedia fallback.)*
 
 ---
 
-## Running with SGLang on NVIDIA DGX Spark (GB10, `sm_121`)
-
-Use [scripts/start_sglang.sh](scripts/start_sglang.sh) (always uses FP8 KV cache `--kv-cache-dtype fp8_e4m3`, never `--kv-cache-dtype nvfp4` on `sm_121`):
+## Running Tests
 
 ```bash
-# Official SGLang Qwen4-35B-A3B NVFP4 + DFlash2 recipe (default, ~55-76 tok/s prose / ~141-150 tok/s code)
-./scripts/start_sglang.sh
+# Frontend tests (33 tests)
+cd frontend && pnpm test
 
-# Built-in NEXTN MTP speculative decoding (no separate draft download)
-./scripts/start_sglang.sh --mtp
+# Backend tests (11 tests)
+cd backend && uv run pytest -v
+```
 
-# FP8 fallback (Qwen/Qwen4-35B-A3B-FP8, 60.20 GB)
-./scripts/start_sglang.sh --fp8
+<details>
+<summary>Advanced: Running with SGLang on NVIDIA DGX Spark & Cache Benchmarks</summary>
 
-# Offline fallback using pre-cached local RadixArk/Qwen3.8-27B-NVFP4
-./scripts/start_sglang.sh --local-cached
+### Launch SGLang (`Qwen4-35B-A3B`)
+
+Use [scripts/start_sglang.sh](scripts/start_sglang.sh):
+
+```bash
+./scripts/start_sglang.sh                  # Qwen4-35B-A3B NVFP4 + DFlash2 (default)
+./scripts/start_sglang.sh --mtp            # Built-in NEXTN speculative decoding
+./scripts/start_sglang.sh --fp8            # FP8 fallback
+./scripts/start_sglang.sh --local-cached   # Pre-cached local fallback
 ```
 
 Over SSH from a laptop:
 
 ```bash
-ssh -L 8000:localhost:8000 <user>@<dgx-spark-host>
+ssh -L 8000:localhost:8000 <user>@<host>
 # Open http://localhost:8000
 ```
 
-### Critical KV-Prefix Findings on `Qwen4-35B-A3B`
+### Prefix-Caching Notes on `Qwen4-35B-A3B`
 
-1. **`reasoning_effort` & Token 0 (`encoding_qwen4.py`):**
-   - `Qwen4-35B-A3B` prepends a synthetic system message at **token index 0** (`<|im_start|>system\nReasoning effort is set to {effort}.<|im_end|>`) for every effort level (`xhigh`, `high`, `low`, `off`). Changing `reasoning_effort` between the main turn and a side branch mutates token 0 and **busts 100% of the `[Root .. R_k]` KV prefix cache** (`0.0%` hit in `[2b]`/`[2c]` below).
-   - Therefore, `margin-chat` defaults side-comment composers, ephemeral merge condense calls, and the `Web` tool toggle to **match the active main thread** so token 0 stays byte-identical, while still letting users override per composer.
-2. **Hybrid Mamba/GDN Radix Checkpointing (`--hybrid-cache-checkpoints-level 3 --strip-thinking-cache`):**
-   - SGLang `dev-cu13` defaults to `--hybrid-cache-checkpoints-level 2` (retaining only 1 Mamba state per path, at the request tail). On reasoning turns where `<think>...</think>` is stripped on subsequent turns, the tail checkpoint lands inside `<think>` and the first branch off `R_1` gets `0%` cached tokens.
-   - [scripts/start_sglang.sh](scripts/start_sglang.sh) passes `--hybrid-cache-checkpoints-level 3 --strip-thinking-cache`, preserving Mamba checkpoints across `[Root .. R_k]` so side branches, turn forks, condense calls, and post-merge turns consistently hit **65%–96%** cached tokens.
+1. Changing `reasoning_effort` (`off` / `low` / `medium` / `high`) changes the very first token of the prompt on Qwen4, which resets the prefix cache. `margin-chat` defaults side comments, merge summaries, and the Web toggle to match your active main thread so prefix reuse stays high.
+2. [scripts/start_sglang.sh](scripts/start_sglang.sh) passes `--hybrid-cache-checkpoints-level 3 --strip-thinking-cache --enable-cache-report` so SGLang retains checkpoints across branching turns.
 
----
+### Measured Live Cache Reuse (`Qwen4-35B-A3B-NVFP4` + `DFlash2`)
 
-## Verification & Measured Live Telemetry
+| Action | First-Token Latency | Prefix Cache Reuse (`cached / prompt`) |
+|---|---:|---:|
+| Initial cold turn | `1949.3 ms` | `0 / 663` (`0.0%`) |
+| Side comment off Turn 1 | `652.9 ms` | `640 / 944` (**`67.8%`**) |
+| Second side comment on same reply | `496.0 ms` | `896 / 935` (**`95.8%`**) |
+| Regenerate reply | `105.4 ms` | `128 / 154` (**`83.1%`**) |
+| Edit & Fork prompt | `123.2 ms` | `640 / 702` (**`91.2%`**) |
+| Branch from earlier reply | `123.1 ms` | `640 / 696` (**`92.0%`**) |
+| Merge condense summary | `542.8 ms` | `896 / 990` (**`90.5%`**) |
 
-```bash
-# Frontend unit + UI integration tests (Vitest: 5 files, 33 tests)
-cd frontend && pnpm test
-
-# Backend proxy, SSRF, & web-agent tests (pytest: 2 files, 11 tests)
-cd backend && uv run pytest -v
-
-# Live end-to-end smoke test through the single-port :8000 proxy -> SGLang :30000
-cd backend && uv run python ../scripts/smoke_live.py --base-url http://localhost:8000/api/v1
-```
-
-### Measured Live DGX Spark (GB10, `sm_121`) Telemetry — `RadixArk/Qwen4-35B-A3B-NVFP4` + `DFlash2`
-
-| Turn / Scenario | TTFT | Decode Speed | Prefix Cache (`cached / prompt`) | Thinking / Answer |
-|---|---:|---:|---:|---|
-| `[1]` Main `R_1` (`high`, cold) | `1949.3 ms` | `58.3 tok/s` | `0 / 663` (`0.0%`) | `981c` / `979c` |
-| `[2a]` Side A off `R_1` (matching main effort) | `652.9 ms` | `49.6 tok/s` | `640 / 944` (**`67.8%`**) | `4512c` / `0c` |
-| `[2b]` Side Off probe (`effort=off` — token-0 mismatch) | `273.6 ms` | `64.9 tok/s` | `0 / 940` (`0.0%`) | `0c` / `123c` |
-| `[2c]` Side Low probe (`effort=low` — token-0 mismatch) | `274.0 ms` | `49.1 tok/s` | `0 / 934` (`0.0%`) | `115c` / `278c` |
-| `[3]` Sibling B off `R_1` (isolated from Side A) | `496.0 ms` | `76.0 tok/s` | `896 / 935` (**`95.8%`**) | `600c` / `295c` |
-| `[4a]` Main `R_2` after `<150`-token skip merge (`79` delta tok) | `171.4 ms` | `75.9 tok/s` | `640 / 951` (**`67.3%`**) | `385c` / `237c` |
-| `[4b]` Ephemeral Condense (`>=150`-tok Side A) | `542.8 ms` | `53.7 tok/s` | `896 / 990` (**`90.5%`**) | `1035c` / `372c` |
-| `[4c]` Main `R_3` after condensed merge | `3479.2 ms` | `68.9 tok/s` | `832 / 1137` (**`73.2%`**) | `221c` / `589c` |
-| Turn Forking: Regenerate `R_1'` / Edit & Fork `U_2'` / Branch `R_1` | `105–123 ms` | — | `128/154` (**`83.1%`**) · `640/702` (**`91.2%`**) · `640/696` (**`92.0%`**) | Full answers |
-| Structured code probe (greedy, 512 tok) | **`93.9 ms`** | **`140.9 tok/s`** *(peak `150.2 tok/s`, accept len `6.65`)* | — | `0c` / `512 tok` |
+</details>
 
 ## License
 
